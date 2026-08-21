@@ -7,6 +7,7 @@
 | Python | 3.11+ | 后端运行环境 |
 | Node.js | 18+ | 前端运行环境 |
 | npm | 9+ | 前端包管理器 |
+| Node.js / pnpm | 20+ / 9+ | 仅 `dsh/` 插件工作区需要 |
 | Git | 2.x | 版本控制（可选） |
 
 ---
@@ -38,7 +39,8 @@ narrative-forge/
 │   │   ├── types/           # TypeScript 类型定义
 │   │   └── utils/           # 工具函数
 │   └── package.json         # 前端依赖配置
-└── docs/                    # 项目文档
+├── dsh/                     # DeepSeek Harness 插件工作区与小说创作预设
+└── docs/                    # 项目文档（含 DSH 插件设计与转换计划）
 ```
 
 > 开源副本不包含本地数据库、上传图片、日志、`.env` 或任何用户小说内容。详见 [OPEN_SOURCE.md](OPEN_SOURCE.md)。
@@ -55,7 +57,7 @@ narrative-forge/
 > cd open_source_release/narrative-forge
 > ```
 >
-> 仓库根目录也有一套同名的 `backend` 和 `frontend`，直接从仓库根目录执行 `cd frontend` 会启动另一套前端，其中不包含本开源副本的新功能。
+> 仓库根目录也有一套同名的 `backend` 和 `frontend`；两套核心代码保持同步，但开源副本额外包含桌面打包与发布说明。请确认终端位于你准备运行的目录，避免端口被另一套实例占用。
 
 ### 3.1 安装依赖
 
@@ -208,12 +210,22 @@ npx tsc --noEmit
 
 不同服务商的推荐模型和消息格式见 [LLM Provider 支持](docs/llm-providers.md)。
 
+使用 DeepSeek V4 进行“对话创作”时，核心设定和逐卷大纲请求会自动使用官方最大 384K 输出预算；简介、风格指南、卷摘要、状态说明和规则项不再按固定字符数截断。
+
+`deepseek-v4-flash` 与 `deepseek-v4-pro` 默认通过 DeepSeek Responses API 调用；该接口是无状态的，项目会在本地保存并重放完整历史。需要兼容旧接口时，可在 Agent 界面关闭 Responses 以回退 Chat Completions。
+
+“对话创作”的章节合同按批次保存断点。模型偶发返回非完整 JSON、错误数量或截断响应时，当前章节批次会自动重试最多 3 次；此前已完成的章节不会重复规划。
+
 ### 第二步：创建项目
 
 1. 在首页点击「新建项目」
 2. 填写项目名称、体裁、描述，可选择小说封面
 3. 点击「创建」
 4. 在项目卡片中可继续添加、更换或删除封面
+
+已有小说也可以在首页点击「导入小说」，选择不超过 50MB 的 TXT 或 EPUB 文件。TXT
+会按常见章节标题自动切分；EPUB 会按书脊阅读顺序导入正文，并读取书名、作者、简介和封面。
+导入完成后会一次性创建项目、章节及关联的导入大纲。
 
 ### 第三步：构建大纲
 
@@ -289,6 +301,7 @@ MiniMax 音色库通过官方接口查询和删除音色，删除后会立即重
 |------|------|------|------|
 | 项目 | GET | `/api/v1/projects` | 获取项目列表（分页） |
 | 项目 | POST | `/api/v1/projects` | 创建项目 |
+| 项目 | POST | `/api/v1/projects/import` | 从 TXT/EPUB 导入小说项目（原始文件体或 multipart） |
 | 项目 | GET | `/api/v1/projects/{id}` | 获取项目详情 |
 | 项目 | PUT | `/api/v1/projects/{id}` | 更新项目 |
 | 项目 | PUT | `/api/v1/projects/{id}/cover` | 上传或更换项目封面 |
@@ -324,6 +337,7 @@ MiniMax 音色库通过官方接口查询和删除音色，删除后会立即重
 | Agent | POST | `/api/v1/projects/{pid}/novel-agent/write` | 从想法生成项目蓝图、人物、场景、章节并自动写作正文 |
 | Agent | POST | `/api/v1/projects/{pid}/novel-agent/write-stream` | 生成 Agent 蓝图并等待用户确认，不修改项目内容 |
 | Agent | POST | `/api/v1/projects/{pid}/novel-agent/write-execute-stream` | 用户确认后执行 Agent 蓝图 |
+| Agent | POST | `/api/v1/projects/{pid}/novel-agent/chat-turn-stream` | Codex 式对话创作：逐步确认大纲、人物、场景、章节和质量策略 |
 | Agent | POST | `/api/v1/projects/{pid}/novel-agent/continue-stream` | 生成续写改编 Plan 并等待用户确认，不修改章节 |
 | Agent | POST | `/api/v1/projects/{pid}/novel-agent/continue-execute-stream` | 用户确认后执行续写与打磨 Plan |
 | Agent | GET / POST | `/api/v1/projects/{pid}/novel-agent/sessions` | 查询或新建 Agent Session |
@@ -423,4 +437,4 @@ rm data/novel_agent.db
 | `docs/data-model.md` | 数据模型：ER 图、表字段、级联规则、索引 |
 | `docs/troubleshooting.md` | 常见问题与已知 bug 复盘 |
 | `docs/audiobook.md` | 有声书服务接入、ComfyUI 工作流和任务说明 |
-| `docs/novel-agent.md` | Agent 生成、续写改编、Session 持久化和扩展说明 |
+| `docs/novel-agent.md` | Agent 生成、对话创作、续写改编、Session 持久化和扩展说明 |

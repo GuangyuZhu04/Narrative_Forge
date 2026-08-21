@@ -23,6 +23,15 @@ CONSISTENCY_CHARACTER_PERSONALITY_SYSTEM = """你是一位小说人物一致性�
 CONSISTENCY_CHARACTER_PERSONALITY_USER = """## 人物性格定义
 {character_profiles}
 
+## 已确认小说圣经
+{novel_bible}
+
+## 前文章节实际状态摘录
+{previous_summary}
+
+## 当前章节合同
+{chapter_contract}
+
 ## 当前章节信息
 标题：{chapter_title}
 摘要：{chapter_summary}
@@ -57,6 +66,12 @@ CONSISTENCY_PLOT_CONSISTENCY_USER = """## 当前章节信息
 标题：{chapter_title}
 摘要：{chapter_summary}
 
+## 已确认小说圣经
+{novel_bible}
+
+## 当前章节合同
+{chapter_contract}
+
 ## 当前章节内容
 {chapter_content}
 
@@ -85,6 +100,15 @@ CONSISTENCY_PLOT_CONTINUITY_SYSTEM = """你是一位小说剧情连贯性审校�
 
 CONSISTENCY_PLOT_CONTINUITY_USER = """## 前一章信息
 {previous_chapter_context}
+
+## 更早的实际前文摘要与摘录
+{previous_summary}
+
+## 已确认小说圣经
+{novel_bible}
+
+## 当前章节合同
+{chapter_contract}
 
 ## 当前章节信息
 标题：{chapter_title}
@@ -121,6 +145,15 @@ CONSISTENCY_CONTENT_CONSISTENCY_SYSTEM = """你是一位小说内容一致性审
 CONSISTENCY_CONTENT_CONSISTENCY_USER = """## 当前章节信息
 标题：{chapter_title}
 摘要：{chapter_summary}
+
+## 已确认小说圣经
+{novel_bible}
+
+## 前文章节实际状态摘录
+{previous_summary}
+
+## 当前章节合同
+{chapter_contract}
 
 ## 当前章节内容
 {chapter_content}

@@ -1,3 +1,5 @@
+from email.parser import BytesParser
+from email.policy import default as default_email_policy
 from pathlib import Path
 import shutil
 from uuid import uuid4
@@ -12,7 +14,13 @@ from app.models.project import Project
 from app.models.audiobook import AudiobookJob
 from app.services.audiobook_service import AUDIOBOOK_ROOT, audiobook_service
 from app.services.project_service import project_service
+from app.services.novel_import_service import (
+    MAX_IMPORT_BYTES,
+    NovelImportError,
+    novel_import_service,
+)
 from app.schemas.project import (
+    NovelImportResponse,
     ProjectCreate,
     ProjectUpdate,
     ProjectResponse,
@@ -32,6 +40,7 @@ IMAGE_CONTENT_TYPES = {
     "image/gif": ".gif",
 }
 MAX_PROJECT_COVER_BYTES = 10 * 1024 * 1024
+MAX_MULTIPART_OVERHEAD_BYTES = 2 * 1024 * 1024
 
 
 def _upload_url_to_path(upload_url: str | None) -> Path | None:
@@ -44,6 +53,40 @@ def _upload_url_to_path(upload_url: str | None) -> Path | None:
     except ValueError:
         return None
     return path
+
+
+def _parse_multipart_novel(
+    body: bytes,
+    content_type: str,
+) -> tuple[str | None, bytes | None, str | None]:
+    if "\r" in content_type or "\n" in content_type:
+        return None, None, None
+    message = BytesParser(policy=default_email_policy).parsebytes(
+        (
+            f"Content-Type: {content_type}\r\n"
+            "MIME-Version: 1.0\r\n\r\n"
+        ).encode("ascii", "ignore")
+        + body
+    )
+    if not message.is_multipart():
+        return None, None, None
+
+    filename = None
+    file_content = None
+    project_name = None
+    for part in message.iter_parts():
+        field_name = part.get_param("name", header="content-disposition")
+        if field_name == "file" and file_content is None:
+            filename = part.get_filename()
+            file_content = part.get_payload(decode=True) or b""
+        elif field_name == "project_name" and project_name is None:
+            payload = part.get_payload(decode=True) or b""
+            charset = part.get_content_charset() or "utf-8"
+            try:
+                project_name = payload.decode(charset).strip()
+            except (LookupError, UnicodeDecodeError):
+                project_name = payload.decode("utf-8", "replace").strip()
+    return filename, file_content, project_name
 
 
 @router.get("", response_model=PaginatedResponse)
@@ -61,6 +104,69 @@ async def list_projects(
         total=total,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.post("/import", response_model=NovelImportResponse, status_code=201)
+async def import_novel(
+    request: Request,
+    filename: str | None = Query(None, max_length=255),
+    project_name: str | None = Query(None, max_length=200),
+    db: AsyncSession = Depends(get_db),
+):
+    content_type = request.headers.get("content-type", "")
+    is_multipart = content_type.lower().startswith("multipart/form-data")
+    request_limit = MAX_IMPORT_BYTES + (MAX_MULTIPART_OVERHEAD_BYTES if is_multipart else 0)
+
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > request_limit:
+                raise HTTPException(status_code=413, detail="小说文件大小不能超过 50MB")
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    received = 0
+    async for chunk in request.stream():
+        received += len(chunk)
+        if received > request_limit:
+            raise HTTPException(status_code=413, detail="小说文件大小不能超过 50MB")
+        chunks.append(chunk)
+
+    content = b"".join(chunks)
+    source_filename = filename or request.headers.get("x-filename")
+    if is_multipart:
+        multipart_filename, multipart_content, multipart_project_name = (
+            _parse_multipart_novel(content, content_type)
+        )
+        source_filename = source_filename or multipart_filename
+        if multipart_content is not None:
+            content = multipart_content
+        if project_name is None:
+            project_name = multipart_project_name
+    if not source_filename:
+        raise HTTPException(status_code=400, detail="请选择要导入的 TXT 或 EPUB 文件")
+    if len(content) > MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=413, detail="小说文件大小不能超过 50MB")
+
+    try:
+        result = await novel_import_service.import_project(
+            db,
+            source_filename,
+            content,
+            project_name=project_name,
+        )
+    except NovelImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return NovelImportResponse(
+        project=ProjectResponse.model_validate(result.project),
+        chapter_count=result.chapter_count,
+        total_word_count=result.total_word_count,
+        format=result.format,
+        author=result.author,
+        warnings=result.warnings,
     )
 
 

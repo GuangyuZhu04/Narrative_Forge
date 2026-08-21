@@ -6,10 +6,12 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { RenameProjectModal } from '@/modules/project/RenameProjectModal'
-import type { Project } from '@/types'
+import type { NovelImportResult, Project } from '@/types'
 import {
+  FileUp,
   Image as ImageIcon,
   ImagePlus,
+  Loader2,
   Pencil,
   Plus,
   Settings,
@@ -29,6 +31,11 @@ export const ProjectList: React.FC = () => {
   const [newCoverPreview, setNewCoverPreview] = useState<string | null>(null)
   const [createError, setCreateError] = useState('')
   const [coverBusyProjectId, setCoverBusyProjectId] = useState<string | null>(null)
+  const [showImport, setShowImport] = useState(false)
+  const [importFile, setImportFile] = useState<File | null>(null)
+  const [importProjectName, setImportProjectName] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [importError, setImportError] = useState('')
 
   useEffect(() => {
     void fetchProjects()
@@ -78,6 +85,61 @@ export const ProjectList: React.FC = () => {
     }
   }
 
+  const resetImportForm = () => {
+    setImportFile(null)
+    setImportProjectName('')
+    setImportError('')
+  }
+
+  const handleImportFileChange = (file: File | null) => {
+    setImportError('')
+    if (!file) {
+      setImportFile(null)
+      return
+    }
+    const extension = file.name.split('.').pop()?.toLowerCase()
+    if (extension !== 'txt' && extension !== 'epub') {
+      setImportFile(null)
+      setImportError('仅支持 TXT、EPUB 格式的小说文件')
+      return
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      setImportFile(null)
+      setImportError('小说文件大小不能超过 50MB')
+      return
+    }
+    setImportFile(file)
+    setImportProjectName('')
+  }
+
+  const getImportErrorMessage = (error: unknown) => {
+    const detail = (
+      error as { response?: { data?: { detail?: unknown } } }
+    )?.response?.data?.detail
+    return typeof detail === 'string' ? detail : '导入失败，请检查文件后重试'
+  }
+
+  const handleImport = async () => {
+    if (!importFile || importing) return
+    setImporting(true)
+    setImportError('')
+    try {
+      const result = (await projectApi.importNovel(
+        importFile,
+        importProjectName
+      )) as unknown as NovelImportResult
+      setCurrentProject(result.project)
+      setShowImport(false)
+      resetImportForm()
+      await fetchProjects()
+      navigate(`/projects/${result.project.id}/novel`)
+    } catch (error) {
+      setImportError(getImportErrorMessage(error))
+    } finally {
+      setImporting(false)
+    }
+  }
+
   const handleDelete = async (id: string) => {
     await projectApi.delete(id)
     fetchProjects()
@@ -111,8 +173,8 @@ export const ProjectList: React.FC = () => {
   }
 
   return (
-    <div className="flex h-screen flex-col bg-gray-50">
-      <header className="flex items-center justify-between border-b bg-white px-6 py-4">
+    <div className="app-wallpaper-root flex h-screen flex-col bg-gray-50">
+      <header className="app-wallpaper-surface flex items-center justify-between border-b bg-white px-6 py-4">
         <h1 className="text-xl font-bold text-gray-800">
           文脉工坊
           <span className="ml-2 text-sm font-normal text-gray-500">
@@ -127,6 +189,13 @@ export const ProjectList: React.FC = () => {
           >
             <Settings className="mr-1 h-4 w-4" /> 系统设置
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setShowImport(true)}
+          >
+            <FileUp className="mr-1 h-4 w-4" /> 导入小说
+          </Button>
           <Button size="sm" onClick={() => setShowCreate(true)}>
             <Plus className="mr-1 h-4 w-4" /> 新建项目
           </Button>
@@ -138,9 +207,14 @@ export const ProjectList: React.FC = () => {
             <div className="text-center">
               <FolderOpen className="mx-auto mb-4 h-16 w-16 text-gray-300" />
               <p className="mb-4 text-gray-500">暂无写作项目</p>
-              <Button onClick={() => setShowCreate(true)}>
-                <Plus className="mr-2 h-4 w-4" /> 创建第一个项目
-              </Button>
+              <div className="flex justify-center gap-2">
+                <Button variant="outline" onClick={() => setShowImport(true)}>
+                  <FileUp className="mr-2 h-4 w-4" /> 导入已有小说
+                </Button>
+                <Button onClick={() => setShowCreate(true)}>
+                  <Plus className="mr-2 h-4 w-4" /> 创建第一个项目
+                </Button>
+              </div>
             </div>
           </div>
         ) : (
@@ -342,6 +416,86 @@ export const ProjectList: React.FC = () => {
               取消
             </Button>
             <Button onClick={handleCreate}>创建</Button>
+          </div>
+        </div>
+      </Modal>
+      <Modal
+        open={showImport}
+        onClose={() => {
+          if (importing) return
+          setShowImport(false)
+          resetImportForm()
+        }}
+        title="导入小说"
+      >
+        <div className="space-y-4">
+          <div className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-sm leading-6 text-blue-800">
+            TXT 会识别“第×章”“序章”“番外”等常见章节标题；EPUB
+            会按阅读顺序导入正文，并自动读取书名、作者、简介和封面。
+          </div>
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">
+              小说文件
+            </label>
+            <label
+              className={`flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-md border border-dashed px-4 py-3 text-center transition-colors hover:bg-gray-50 ${
+                importing ? 'pointer-events-none opacity-60' : ''
+              }`}
+            >
+              <FileUp className="mb-2 h-6 w-6 text-gray-400" />
+              <span className="text-sm font-medium text-gray-700">
+                {importFile ? importFile.name : '选择 TXT 或 EPUB 文件'}
+              </span>
+              <span className="mt-1 text-xs text-gray-400">最大 50MB</span>
+              <input
+                className="hidden"
+                type="file"
+                accept=".txt,.epub,text/plain,application/epub+zip"
+                disabled={importing}
+                onChange={(event) => {
+                  handleImportFileChange(event.currentTarget.files?.[0] || null)
+                  event.currentTarget.value = ''
+                }}
+              />
+            </label>
+          </div>
+          <Input
+            label="项目名称（可选）"
+            value={importProjectName}
+            maxLength={200}
+            disabled={importing}
+            placeholder="默认使用文件名或 EPUB 书名"
+            onChange={(event) => setImportProjectName(event.target.value)}
+          />
+          {importError && (
+            <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              {importError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={importing}
+              onClick={() => {
+                setShowImport(false)
+                resetImportForm()
+              }}
+            >
+              取消
+            </Button>
+            <Button disabled={!importFile || importing} onClick={handleImport}>
+              {importing ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  正在转换
+                </>
+              ) : (
+                <>
+                  <FileUp className="mr-2 h-4 w-4" />
+                  导入并创建项目
+                </>
+              )}
+            </Button>
           </div>
         </div>
       </Modal>

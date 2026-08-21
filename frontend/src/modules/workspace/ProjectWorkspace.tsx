@@ -18,12 +18,16 @@ import {
   Headphones,
   Sparkles,
   FilePenLine,
+  Bot,
+  ClipboardList,
 } from 'lucide-react'
 
 const workspaceNavItems = [
+  { path: 'agent-chat', label: '对话创作', icon: Bot },
   { path: 'agent', label: 'Agent 生成', icon: Sparkles },
   { path: 'agent-continue', label: 'Agent 续写改编', icon: FilePenLine },
   { path: 'outline', label: '大纲', icon: FileText },
+  { path: 'chapter-plans', label: '章节规划', icon: ClipboardList },
   { path: 'characters', label: '人物', icon: Users },
   { path: 'scenes', label: '场景', icon: MapPinned },
   { path: 'novel', label: '小说内容', icon: PenLine },
@@ -100,9 +104,9 @@ export const ProjectWorkspace: React.FC = () => {
   }, [activeCacheKey])
 
   return (
-    <div className="flex h-screen bg-gray-50">
+    <div className="app-wallpaper-root flex h-screen bg-gray-50">
       <aside
-        className={`flex flex-col border-r bg-white transition-width ${
+        className={`app-wallpaper-surface flex flex-col border-r bg-white transition-width ${
           sidebarOpen ? 'w-56' : 'w-14'
         }`}
       >

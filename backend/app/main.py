@@ -1,8 +1,10 @@
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
@@ -134,3 +136,33 @@ async def app_exception_handler(request: Request, exc: AppException):
         status_code=exc.status_code,
         content={"detail": exc.detail, "error_code": exc.error_code},
     )
+
+
+def mount_bundled_frontend() -> None:
+    configured_dir = os.environ.get("NARRATIVE_FORGE_FRONTEND_DIST")
+    if not configured_dir:
+        return
+
+    frontend_dir = Path(configured_dir).resolve()
+    index_file = frontend_dir / "index.html"
+    if not index_file.is_file():
+        return
+
+    assets_dir = frontend_dir / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_frontend(full_path: str):
+        requested_file = (frontend_dir / full_path).resolve()
+        try:
+            requested_file.relative_to(frontend_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=404) from exc
+
+        if full_path and requested_file.is_file():
+            return FileResponse(requested_file)
+        return FileResponse(index_file)
+
+
+mount_bundled_frontend()

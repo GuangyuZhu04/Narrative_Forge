@@ -38,6 +38,15 @@ class ProjectResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class NovelImportResponse(BaseModel):
+    project: ProjectResponse
+    chapter_count: int
+    total_word_count: int
+    format: str
+    author: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
 class PaginatedResponse(BaseModel):
     data: list[Any]
     total: int

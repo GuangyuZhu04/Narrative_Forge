@@ -11,6 +11,15 @@ export interface Project {
   updated_at: string
 }
 
+export interface NovelImportResult {
+  project: Project
+  chapter_count: number
+  total_word_count: number
+  format: 'txt' | 'epub'
+  author: string | null
+  warnings: string[]
+}
+
 export interface Outline {
   id: string
   project_id: string
@@ -177,7 +186,136 @@ export interface NovelAgentWriteResponse {
   steps: NovelAgentStepResult[]
 }
 
-export type NovelAgentSessionMode = 'generate' | 'continue_edit'
+export type NovelAgentSessionMode =
+  | 'generate'
+  | 'continue_edit'
+  | 'chat_generate'
+
+export interface NovelAgentChatMessage {
+  id?: string
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  kind?: string
+  created_at?: string
+  metadata?: Record<string, unknown> | null
+}
+
+export interface NovelAgentChatOption {
+  id: string
+  label: string
+  description: string
+  recommended: boolean
+  value: unknown
+}
+
+export interface NovelAgentChatQuestion {
+  id: string
+  header: string
+  question: string
+  options: NovelAgentChatOption[]
+  allow_custom: boolean
+  state_version: number
+}
+
+export interface NovelAgentChatAnswer {
+  question_id: string
+  option_id?: string
+  custom_text?: string
+}
+
+export type NovelAgentChatArtifact = Record<string, unknown> & {
+  id?: string
+  kind?: string
+  title?: string
+  status?: string
+  content?: string
+  summary?: string
+}
+
+export type ChapterPlanStatus =
+  | 'partial'
+  | 'ready'
+  | 'confirmed'
+  | 'materialized'
+
+export type ChapterPlanMetadata = Record<string, unknown> & {
+  pov?: string
+  scene_focus?: string
+  characters?: unknown[]
+  hook?: string
+  target_chars?: number
+  ordered_beats?: unknown[]
+  must_reveal?: unknown[]
+  must_not_reveal?: unknown[]
+  expected_state_deltas?: unknown
+}
+
+export interface ChapterPlanNode {
+  node_type: string
+  title: string
+  summary: string | null
+  metadata: ChapterPlanMetadata | null
+  children: ChapterPlanNode[]
+}
+
+export interface ChapterPlanDocument {
+  title: string
+  description: string | null
+  children: ChapterPlanNode[]
+  plan_status?: ChapterPlanStatus
+  generated_count?: number
+  total_count?: number
+}
+
+export type ChapterPlanError = Record<string, unknown> & {
+  start?: number
+  count?: number
+  attempt?: number
+  retryable?: boolean
+  message?: string
+}
+
+export interface ChapterPlanSummary {
+  session_id: string
+  name: string
+  status: string
+  plan_status: ChapterPlanStatus
+  generated_count: number
+  total_count: number
+  error_message: string | null
+  updated_at: string
+}
+
+export interface ChapterPlanDetail extends ChapterPlanSummary {
+  plan: ChapterPlanDocument | null
+  last_error: ChapterPlanError | null
+}
+
+export interface NovelAgentChatExecution extends Record<string, unknown> {
+  status?: string
+  stage?: string
+  label?: string
+  message?: string
+  current?: number
+  total?: number
+  percent?: number
+}
+
+export interface NovelAgentChatState {
+  stage: string
+  state_version: number
+  messages: NovelAgentChatMessage[]
+  pending_questions: NovelAgentChatQuestion[]
+  artifacts: NovelAgentChatArtifact[]
+  execution: NovelAgentChatExecution | null
+}
+
+export interface NovelAgentChatTurnRequest {
+  session_id?: string
+  llm_config_id: string
+  message?: string
+  answers?: NovelAgentChatAnswer[]
+}
 
 export interface NovelAgentContinueRequestPayload {
   llm_config_id: string

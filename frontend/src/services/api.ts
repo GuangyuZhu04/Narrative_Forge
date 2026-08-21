@@ -1,4 +1,10 @@
 import axios from 'axios'
+import type {
+  ChapterPlanDetail,
+  ChapterPlanSummary,
+  NovelAgentChatTurnRequest,
+  NovelAgentSessionMode,
+} from '@/types'
 
 const api = axios.create({
   baseURL: '/api/v1',
@@ -18,6 +24,17 @@ export const projectApi = {
   list: (params?: Record<string, unknown>) => api.get('/projects', { params }),
   get: (id: string) => api.get(`/projects/${id}`),
   create: (data: Record<string, unknown>) => api.post('/projects', data),
+  importNovel: (file: File, projectName?: string) =>
+    api.post('/projects/import', file, {
+      params: {
+        filename: file.name,
+        project_name: projectName?.trim() || undefined,
+      },
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+      },
+      timeout: 300000,
+    }),
   update: (id: string, data: Record<string, unknown>) =>
     api.put(`/projects/${id}`, data),
   uploadCover: (id: string, file: File) =>
@@ -228,13 +245,13 @@ export const novelAgentApi = {
     api.post(`/projects/${projectId}/novel-agent/write`, data, {
       timeout: 900000,
     }),
-  listSessions: (projectId: string, mode: string) =>
+  listSessions: (projectId: string, mode: NovelAgentSessionMode) =>
     api.get(`/projects/${projectId}/novel-agent/sessions`, {
       params: { mode },
     }),
   createSession: (
     projectId: string,
-    mode: string,
+    mode: NovelAgentSessionMode,
     name?: string
   ) =>
     api.post(`/projects/${projectId}/novel-agent/sessions`, {
@@ -243,12 +260,35 @@ export const novelAgentApi = {
     }),
   getSession: (projectId: string, sessionId: string) =>
     api.get(`/projects/${projectId}/novel-agent/sessions/${sessionId}`),
+  listChapterPlans: (projectId: string) =>
+    api.get<unknown, { data: ChapterPlanSummary[] }>(
+      `/projects/${projectId}/novel-agent/chapter-plans`
+    ),
+  getChapterPlan: (projectId: string, sessionId: string) =>
+    api.get<unknown, ChapterPlanDetail>(
+      `/projects/${projectId}/novel-agent/chapter-plans/${sessionId}`
+    ),
+  syncConfirmedArtifacts: (projectId: string, sessionId: string) =>
+    api.post(
+      `/projects/${projectId}/novel-agent/sessions/${sessionId}/sync-confirmed-artifacts`
+    ),
   renameSession: (projectId: string, sessionId: string, name: string) =>
     api.put(`/projects/${projectId}/novel-agent/sessions/${sessionId}`, {
       name,
     }),
   deleteSession: (projectId: string, sessionId: string) =>
     api.delete(`/projects/${projectId}/novel-agent/sessions/${sessionId}`),
+  chatTurnStream: (
+    projectId: string,
+    data: NovelAgentChatTurnRequest,
+    signal?: AbortSignal
+  ) =>
+    fetch(`/api/v1/projects/${projectId}/novel-agent/chat-turn-stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+      signal,
+    }),
 }
 
 export const discussionApi = {
@@ -326,6 +366,14 @@ export const systemSettingsApi = {
 }
 
 const ACTIVE_LLM_KEY = 'nwa_active_llm_config_id'
+
+export function setActiveLLMConfigId(configId: string | null): void {
+  if (configId) {
+    localStorage.setItem(ACTIVE_LLM_KEY, configId)
+  } else {
+    localStorage.removeItem(ACTIVE_LLM_KEY)
+  }
+}
 
 export async function getActiveLLMConfigId(): Promise<string | null> {
   const cached = localStorage.getItem(ACTIVE_LLM_KEY)

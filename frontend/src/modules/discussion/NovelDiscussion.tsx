@@ -1195,8 +1195,8 @@ export const NovelDiscussion: React.FC = () => {
   }
 
   return (
-    <div className="flex h-full bg-gray-50">
-      <div className="flex w-72 flex-col border-r bg-white">
+    <div className="app-wallpaper-canvas flex h-full bg-gray-50">
+      <div className="app-wallpaper-surface flex w-72 flex-col border-r bg-white">
         <div className="flex items-center justify-between border-b p-4">
           <h2 className="flex items-center gap-2 text-lg font-semibold">
             <MessageSquare className="h-5 w-5 text-blue-500" />
@@ -1287,7 +1287,7 @@ export const NovelDiscussion: React.FC = () => {
       <div className="flex min-w-0 flex-1 flex-col">
         {activeSession ? (
           <>
-            <div className="border-b bg-white p-4">
+            <div className="app-wallpaper-surface border-b bg-white p-4">
               <div className="mb-3 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex min-w-0 items-center gap-2">
@@ -1381,7 +1381,7 @@ export const NovelDiscussion: React.FC = () => {
               </div>
             </div>
 
-            <div className="border-t bg-white p-4">
+            <div className="app-wallpaper-surface border-t bg-white p-4">
               <div className="mx-auto flex max-w-4xl gap-2">
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
                   <div>

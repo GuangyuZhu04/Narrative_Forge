@@ -28,9 +28,9 @@ export const Layout: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(true)
 
   return (
-    <div className="flex h-screen bg-gray-50">
+    <div className="app-wallpaper-root flex h-screen bg-gray-50">
       <aside
-        className={`flex flex-col border-r bg-white transition-width ${
+        className={`app-wallpaper-surface flex flex-col border-r bg-white transition-width ${
           sidebarOpen ? 'w-56' : 'w-14'
         }`}
       >

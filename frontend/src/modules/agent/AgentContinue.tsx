@@ -450,7 +450,7 @@ export const AgentContinue: React.FC = () => {
   }, [focusedStepKey, projectSession?.id, steps.length])
 
   return (
-    <div className="min-h-full bg-gray-50 p-6">
+    <div className="app-wallpaper-canvas min-h-full bg-gray-50 p-6">
       <div className="mx-auto flex max-w-7xl flex-col gap-5">
         <div>
           <div className="flex items-center gap-2 text-sm font-medium text-violet-600">
