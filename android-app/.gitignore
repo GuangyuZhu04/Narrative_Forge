@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.tools/
+playwright-report/
+test-results/
+*.tsbuildinfo
+android/.gradle/
+android/local.properties
+android/**/build/
+android/app/src/main/assets/public/
+runtime/**/__pycache__/
+runtime/data/
+*.jks
+*.keystore
+.env
+releases/*.apk

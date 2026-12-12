@@ -1,6 +1,8 @@
 # 文脉工坊（Narrative Forge）— 启动与使用说明
 
-2026-12-13 的 [Windows 单文件版](dist/2026-12-13-prompts/NarrativeForge.exe)支持在「设置 → 模型配置」调整默认思考深度，或在创作页面临时选择。可从已保存配置的 API 读取档位，也可按接口文档填写。详见[模型适配说明](docs/llm-providers.md)。
+下载 [Windows 和 Android 安装包](https://github.com/GuangyuZhu04/Narrative_Forge/releases/tag/v2026.12.13)。Android 1.1.4 提供标准版与共存版，升级前请查看[安装选择与数据迁移说明](android-app/README.md#android-114-安装选择)。
+
+2026-12-13 的 [Windows 单文件版](https://github.com/GuangyuZhu04/Narrative_Forge/releases/download/v2026.12.13/NarrativeForge.exe)支持在「设置 → 模型配置」调整默认思考深度，或在创作页面临时选择。可从已保存配置的 API 读取档位，也可按接口文档填写。详见[模型适配说明](docs/llm-providers.md)。
 
 2026-12-02 的桌面源码与 Web 使用相同的共享写作界面与 API。Windows 本地验证包的位置与升级方法见 [Windows 使用说明](WINDOWS_EXE.md)。macOS 可用同一份源码在目标平台构建。
 

@@ -1,0 +1,38 @@
+.voice-input {
+  position: fixed;
+  z-index: 1100;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+  width: 290px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 12px;
+  border: 1px solid #dbe3ef;
+  border-radius: 14px;
+  background: #fff;
+  color: #334155;
+  box-shadow: 0 6px 24px rgb(15 23 42 / 14%);
+  font-size: 13px;
+}
+.voice-input[data-chat-input] { bottom: min(42dvh, 18rem); max-height: 50dvh; overflow: auto; }
+.voice-input[data-chat-input="agent"] { bottom: min(36dvh, 18rem); }
+@media (max-height: 650px) {
+  .voice-input[data-chat-input] { top: max(6px, env(safe-area-inset-top)); bottom: auto; }
+}
+.voice-input-controls { display: flex; align-items: center; gap: 8px; }
+.voice-input button, .voice-input select { font: inherit; }
+.voice-input button { cursor: pointer; }
+.voice-input button:focus-visible, .voice-input select:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
+.voice-input-toggle { display: flex; flex: 1; align-items: center; justify-content: center; gap: 6px; min-height: 44px; border: 0; border-radius: 8px; color: #fff; background: #315c48; }
+.voice-input-toggle:hover { background: #254837; }
+.voice-input[data-active="true"] .voice-input-toggle { background: #b91c1c; }
+.voice-input button:disabled, .voice-input select:disabled { cursor: default; opacity: .65; }
+.voice-input select { max-width: 86px; min-height: 44px; background: white; border: 1px solid #cbd5e1; border-radius: 6px; }
+.voice-input-close { display: grid; place-items: center; width: 44px; height: 44px; border: 0; background: transparent; color: #64748b; }
+.voice-input[data-in-dialog="true"] { position: relative; inset: auto; flex-shrink: 0; width: auto; max-width: none; margin: 0 16px max(12px, env(safe-area-inset-bottom)); box-shadow: none; }
+.voice-input-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 6px 0 0; color: #64748b; font-size: 12px; }
+.voice-input-status { margin: 6px 0 0; line-height: 1.6; overflow-wrap: anywhere; }
+.voice-input-status:empty { display: none; }
+.voice-input-interim { margin: 8px 0 0; padding: 8px; max-height: 100px; overflow: auto; border-radius: 6px; background: #f1f5f9; color: #475569; white-space: pre-wrap; overflow-wrap: anywhere; }
+.voice-input-spinner { animation: voice-input-spin 1s linear infinite; }
+@keyframes voice-input-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .voice-input-spinner { animation: none; } }

@@ -1,0 +1,50 @@
+{
+  "name": "narrative-forge-android",
+  "private": true,
+  "version": "1.1.4",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc -b && vite build",
+    "android:sync": "npm run build && node scripts/sync-web.mjs",
+    "android:debug": "npm run android:sync && node scripts/gradle.mjs assembleDebug",
+    "android:release": "npm run android:sync && node scripts/gradle.mjs assembleRelease",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test:voice": "node --experimental-strip-types --test tests/voice-input.test.mjs tests/native-speech.test.mjs",
+    "test:assist": "node --experimental-strip-types --test tests/assist.test.mjs tests/cache-usage.test.mjs",
+    "test:usage": "node --experimental-strip-types --test tests/provider-usage.test.mjs",
+    "test:assist:ui": "node scripts/verify-assist.mjs",
+    "test:voice:ui": "node scripts/verify-voice-input.mjs",
+    "test:mobile": "node scripts/verify-mobile.mjs",
+    "test:imports": "node scripts/verify-novel-import.mjs",
+    "test:prompts": "node scripts/verify-system-prompts.mjs",
+    "test:reading": "node scripts/verify-reading.mjs android",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@tailwindcss/typography": "^0.5.19",
+    "@tailwindcss/vite": "^4.3.0",
+    "@tiptap/pm": "^3.23.6",
+    "@tiptap/react": "^3.23.6",
+    "@tiptap/starter-kit": "^3.23.6",
+    "@xyflow/react": "^12.10.2",
+    "axios": "^1.16.1",
+    "diff-match-patch": "^1.0.5",
+    "lucide-react": "^1.17.0",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6",
+    "react-router-dom": "^7.16.0",
+    "tailwindcss": "^4.3.0",
+    "zustand": "^5.0.14"
+  },
+  "devDependencies": {
+    "@types/node": "^24.12.3",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "typescript": "~6.0.2",
+    "vite": "^8.0.12",
+    "@playwright/test": "^1.58.2"
+  },
+  "engines": { "node": ">=22.12" }
+}

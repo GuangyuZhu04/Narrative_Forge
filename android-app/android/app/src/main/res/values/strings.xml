@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="startup_failed">本机写作空间暂时无法启动\n\n%1$s</string>
+</resources>

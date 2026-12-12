@@ -1,0 +1,66 @@
+{
+  "date": "2026-09-09",
+  "prompt_modules": [
+    {
+      "file": "audiobook.py",
+      "sha256": "28b19e518d843e652c9d25415252cb107c6ca43e62f1df475f8206debd7c43fe"
+    },
+    {
+      "file": "chapter.py",
+      "sha256": "7810deab76e33b0408593fa51e9b2e66e8929baf034c7b74887db53a0c91dda4"
+    },
+    {
+      "file": "consistency.py",
+      "sha256": "4a6a4c652b51f6ef9c0fe4f7dfe721a8c2d4e898c82dc720403489c52139ccfa"
+    },
+    {
+      "file": "long_novel.py",
+      "sha256": "2e54efcdefde33dacb93d57585e7775e6547484ec2d35d84e675b48f14782a7e"
+    },
+    {
+      "file": "novel_agent.py",
+      "sha256": "49c734f14d29c505d7cbe1d053323cb018afd75ffc4bc399305df977b5a0bf24"
+    },
+    {
+      "file": "novel_agent_chat.py",
+      "sha256": "2700b9746145567b038f48815cc223441dccedf8e1bd63ab381d87c132773123"
+    },
+    {
+      "file": "novel_polish.py",
+      "sha256": "41937f99af56397a3588af34a742e381322c9af86cf8a2f3370d7c1ef39facbf"
+    },
+    {
+      "file": "novel_write.py",
+      "sha256": "d4c2a68392babad0152e81e65cbe72a612ed876c13a9f176c3605388aeff9379"
+    },
+    {
+      "file": "outline.py",
+      "sha256": "6f79a0a01b1a6fd8cf51d65c154d9b4317c125585fcd907ca7ec68e51afb30fc"
+    },
+    {
+      "file": "scene.py",
+      "sha256": "47e82220d6ce37086ce9ae93d799b4e9c5813de2797aea5e26c9eac9943d36f9"
+    },
+    {
+      "file": "__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "identical_source_copies": 3,
+  "parseable_json_examples": 17,
+  "root_related_tests_passed": 204,
+  "android_backend_tests_passed": 16,
+  "android_subtests_passed": 35,
+  "android_frontend_tests_passed": 10,
+  "desktop_launcher_regression": "passed",
+  "desktop_packaged_startup": "passed",
+  "windows_packaged_modules_verified": 12,
+  "android_packaged_modules_verified": 12,
+  "android_assemble_debug": "passed",
+  "android_lint_debug": "No issues found",
+  "android_apk_signature_v2": "passed",
+  "android_zipalign_16kb": "passed",
+  "real_model_requests": false,
+  "android_device_installation": false,
+  "unchanged_user_template_placeholder_sets": 25
+}

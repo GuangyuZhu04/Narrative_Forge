@@ -1,0 +1,14 @@
+# All native requirements have CPython 3.11 Android arm64-v8a/x86_64 wheels
+# in https://chaquo.com/pypi-13.1/. Do not add uvicorn[standard].
+fastapi==0.118.0
+starlette==0.46.2
+uvicorn==0.34.2
+pydantic==1.10.21
+SQLAlchemy==2.0.40
+greenlet==3.0.1
+aiosqlite==0.21.0
+httpx==0.28.1
+websockets==15.0.1
+python-dotenv==1.1.0
+aiofiles==24.1.0
+python-multipart==0.0.20

@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+android {
+    namespace 'com.novelwriting.android'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.novelwriting.android'
+        minSdk 26
+        targetSdk 35
+        versionCode 8
+        versionName '1.1.4'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { buildConfig true }
+    buildTypes {
+        release { minifyEnabled false }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version '3.11'
+        if (System.getenv('CHAQUOPY_BUILD_PYTHON')) {
+            buildPython System.getenv('CHAQUOPY_BUILD_PYTHON')
+        }
+        pip { install '-r', '../../runtime/requirements-android.txt' }
+    }
+    sourceSets {
+        main {
+            srcDirs = ['../../runtime']
+            exclude '**/__pycache__/**', '**/tests/**', '**/.pytest_cache/**',
+                    '**/data/**', '**/.env', '**/*.db', '**/*.sqlite', '**/*.sqlite3'
+        }
+    }
+}
+
+tasks.register('verifyWebAssets') {
+    doLast {
+        if (!file('src/main/assets/public/index.html').exists()) {
+            throw new GradleException('Build the mobile UI first: cd android-app && npm install && npm run android:sync')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'verifyWebAssets' }

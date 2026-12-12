@@ -1,0 +1,65 @@
+{
+  "date": "2026-10-26",
+  "source_commit": "1d4618b",
+  "android_version": "1.1.1",
+  "android_version_code": 5,
+  "application_id": "com.novelwriting.android",
+  "build_variant": "debug",
+  "artifact": {
+    "path": "android-app/releases/narrative-forge-1.1.1-debug.apk",
+    "bytes": 48531449,
+    "sha256": "893781027a7f6337d7a96b8a6ef31368df70bed0c6c0be0608f5e5c7e00a1276"
+  },
+  "verification": {
+    "frontend_build": "passed",
+    "assembleDebug": "passed",
+    "lintDebug": "No issues found.",
+    "frontend_tests": {
+      "passed": 39,
+      "failed": 0
+    },
+    "prompt_upgrade_tests": {
+      "passed": 18,
+      "failed": 0
+    },
+    "runtime_smoke": "passed",
+    "voice_ui": {
+      "status": "passed",
+      "source": "compiled dist via Vite preview; API and native speech bridge simulated",
+      "viewports": [
+        360,
+        800
+      ],
+      "note": "Original Vite development-server run timed out loading the page; same assertions passed against compiled assets."
+    },
+    "apk_signature": "APK v2 verified",
+    "signer_certificate_sha256": "8297b6f6fb4d4dea00793dfca31801ee394f98571032c08f63f34edc22e2fec8",
+    "same_signer_as": "1.1.0",
+    "zipalign_16kb": "passed",
+    "web_assets": {
+      "files": 38,
+      "comparison": "exact bytes",
+      "source_manifest_sha256": "46cc42a37931d289911fafb12a50c06215ae2837b7fc31dbd54119dfd2b3a1f7"
+    },
+    "runtime": {
+      "source_files": 96,
+      "exact_source_files": 0,
+      "compiled_source_equivalent_files": 96,
+      "matched_optimization_levels": {
+        "0": 96
+      },
+      "comparison": "exact source bytes or current-source compilation versus bundled pyc; only code-object filename is ignored",
+      "source_manifest_sha256": "d3ebf3b2c60afae741c20ec6b58f549ea45ffd4bfdc630c05986706d94468d83"
+    },
+    "archive_scan": {
+      "archive_members": 1873,
+      "chaquopy_archives": 8,
+      "elf_files": 144
+    },
+    "elf_16kb_pt_load_alignment": "passed",
+    "sensitive_file_scan": "No .env files, database filenames/SQLite headers, private-key filenames or complete PEM private-key blocks found"
+  },
+  "device_installation": false,
+  "real_microphone_test": false,
+  "real_ai_requests": false
+}

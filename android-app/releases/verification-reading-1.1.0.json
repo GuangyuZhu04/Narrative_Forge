@@ -1,0 +1,86 @@
+{
+  "date": "2026-09-10",
+  "android_version": "1.1.0",
+  "android_version_code": 4,
+  "android_verified_web_assets": 36,
+  "android_16kb_compatible_elf_files": 144,
+  "android_updated_python_modules": 4,
+  "windows_packaged_startup": "passed",
+  "windows_packaged_highlight_round_trip": "passed",
+  "windows_verified_frontend_assets": 9,
+  "windows_direct_page_routes": "passed",
+  "artifacts": [
+    {
+      "path": "open_source_release/narrative-forge/dist/NarrativeForge.exe",
+      "bytes": 53765348,
+      "sha256": "bf75e116eadc8564d8d03152852a3530590b3d4b58b80e42225eab74e4ea6e4b"
+    },
+    {
+      "path": "open_source_release/narrative-forge/dist/NarrativeForge-Windows.zip",
+      "bytes": 53412057,
+      "sha256": "33f1db903643835f71243e90b776b3cf0912d71312e29a30e3414b79f07af829"
+    },
+    {
+      "path": "android-app/releases/narrative-forge-1.1.0-debug.apk",
+      "bytes": 48504862,
+      "sha256": "e5ed55aa35124da8a28169e9e5bfef78af248654dd96a8bd3e2eb9c4407edab0"
+    }
+  ],
+  "identical_reading_source_copies": 3,
+  "reading_modules": {
+    "HighlightedText.tsx": "b490a38fbf7d979f53282e58020336715eb79fbdde3681bbd0da4e2b7a56fc11",
+    "HighlightedTextarea.tsx": "7cfafdb25a240467ae47a8a12df801a478e1f02bd8bfaa0f6c5e2169901e8a72",
+    "highlights.ts": "b28cabbae9475fff646bea4c969389594ed9215428633db07912cbcc68cb4325",
+    "HighlightToolbar.tsx": "fe94ed2cf7a1e870f9ac603143e905943eab4a4f371da7363c9ad1f24fa1f50d",
+    "ReaderLauncher.tsx": "8288198cf573fa1e56978422359afcc18f2b1c372b3357591f58470d444d99c2",
+    "readerState.ts": "51d127ff50ca04cd7883891a199f3f8e6de2e2258dbf1651e2ed2a01438937d5",
+    "reading.css": "8eba2dd5637421aface21df68bb346d1297daa258d848593ef9a280185e6aa8c",
+    "ReadingMode.tsx": "e38474cdf15b24b755600c8729c8848f4025c12a88b0088bd35098b35b6844dc",
+    "RichChapterTools.tsx": "f3c8d5e60256b13b0d6f4ebfb7e246f89d49b1eb4457d2adf791fd81680b981b",
+    "useHighlights.ts": "b384edd94f9f26fdaf6e5abe1b2b6501192e43e4aaa165ceab6804a382f7bf70"
+  },
+  "browser_regressions": {
+    "root": [
+      "Selection highlights persist independently without changing manuscript or count",
+      "Overlapping colors, partial removal, and edits before a highlighted quote",
+      "Failed highlight saves preserve a local draft and retry without overwriting the manuscript",
+      "Reader: themes, typography, screen paging, progress, bookmarks, immersive mode, exit/resume",
+      "Directory search, bookmark jump, empty/final chapters, and safe legacy HTML reading",
+      "Rich editor shares persisted highlights with manuscript and reader",
+      "360/800/1280 layouts and highlights/settings retained after full reload"
+    ],
+    "opensource": [
+      "Selection highlights persist independently without changing manuscript or count",
+      "Overlapping colors, partial removal, and edits before a highlighted quote",
+      "Failed highlight saves preserve a local draft and retry without overwriting the manuscript",
+      "Reader: themes, typography, screen paging, progress, bookmarks, immersive mode, exit/resume",
+      "Directory search, bookmark jump, empty/final chapters, and safe legacy HTML reading",
+      "Rich editor shares persisted highlights with manuscript and reader",
+      "360/800/1280 layouts and highlights/settings retained after full reload"
+    ],
+    "android": [
+      "Selection highlights persist independently without changing manuscript or count",
+      "Overlapping colors, partial removal, and edits before a highlighted quote",
+      "Failed highlight saves preserve a local draft and retry without overwriting the manuscript",
+      "Reader: themes, typography, screen paging, progress, bookmarks, immersive mode, exit/resume",
+      "Directory search, bookmark jump, empty/final chapters, and safe legacy HTML reading",
+      "Rich editor shares persisted highlights with manuscript and reader",
+      "360/800/1280 layouts and highlights/settings retained after full reload",
+      "Android back closes the reading panel then reader, preserving the editor route"
+    ]
+  },
+  "unit_tests": {
+    "root_highlight_algorithms": 9,
+    "opensource_highlight_algorithms": 9,
+    "android_frontend": 19,
+    "root_highlight_api": 4,
+    "opensource_highlight_api": 4,
+    "android_highlight_api": 4
+  },
+  "android_lint": "No issues found.",
+  "android_signature": "APK v2 verified; same certificate as 1.0.2",
+  "android_zipalign_16kb": "passed",
+  "new_reading_components_eslint": "passed",
+  "android_device_installation": false,
+  "real_ai_requests": false
+}
