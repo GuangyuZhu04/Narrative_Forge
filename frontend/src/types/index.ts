@@ -1,3 +1,5 @@
+import type { ProjectClientState } from '@/modules/project/projectArchive'
+
 export interface Project {
   id: string
   name: string
@@ -15,7 +17,8 @@ export interface NovelImportResult {
   project: Project
   chapter_count: number
   total_word_count: number
-  format: 'txt' | 'epub'
+  format: 'txt' | 'epub' | 'nwa'
+  client_state?: ProjectClientState
   author: string | null
   warnings: string[]
 }
@@ -89,6 +92,7 @@ export interface Scene {
 }
 
 export interface Chapter {
+  highlights?: import('@/features/reading/highlights').TextHighlight[]
   id: string
   project_id: string
   outline_node_id: string | null
@@ -136,6 +140,8 @@ export interface ChapterVersion {
 }
 
 export interface LLMConfig {
+  thinking_levels: string[]
+  thinking_depth: string | null
   id: string
   provider: string
   api_key_encrypted: string
@@ -373,6 +379,25 @@ export interface NovelAgentContinueResult {
   actions: NovelAgentContinueActionResult[]
 }
 
+export interface ChapterReferenceSnapshot {
+  id: string
+  title: string
+  volume_title?: string | null
+  updated_at?: string
+}
+
+export interface ChapterGenerationContext {
+  generated_at: string
+  prerequisite_chapters: ChapterReferenceSnapshot[]
+}
+
+export interface ConsistencyAnalysisContext {
+  generation_context: ChapterGenerationContext | null
+  reference_chapters: Array<ChapterReferenceSnapshot & { origin: 'generation' | 'additional' }>
+  automatic_chapters: ChapterReferenceSnapshot[]
+  unavailable_generation_chapters: Array<ChapterReferenceSnapshot & { reason: string }>
+}
+
 export interface AnalysisReport {
   id: string
   project_id: string
@@ -383,6 +408,7 @@ export interface AnalysisReport {
   issues: Record<string, unknown>[] | null
   suggestions: unknown[] | null
   score: number | null
+  analysis_context: ConsistencyAnalysisContext | null
   created_at: string
   updated_at: string
 }
@@ -395,6 +421,8 @@ export type AudiobookProvider =
   | 'minimax_async'
 export type AudiobookScopeType = 'book' | 'volume' | 'chapter'
 export type AudiobookJobStatus =
+  | 'snapshot_queued'
+  | 'snapshot_processing'
   | 'queued'
   | 'processing'
   | 'completed'

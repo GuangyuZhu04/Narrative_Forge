@@ -2,7 +2,7 @@ from urllib.parse import urlparse
 
 from app.models.llm_config import LLMConfig
 
-# DeepSeek V4 official model table (checked 2026-08-03):
+# DeepSeek Flash / V4 Pro official model table (checked 2026-10-23):
 # 1M context window and 384K maximum output.
 # https://api-docs.deepseek.com/zh-cn/quick_start/pricing
 DEEPSEEK_V4_MAX_OUTPUT_TOKENS = 384 * 1024

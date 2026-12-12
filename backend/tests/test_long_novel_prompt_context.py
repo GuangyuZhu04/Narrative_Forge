@@ -133,7 +133,7 @@ def test_custom_legacy_write_template_keeps_placeholders_and_gets_kernel():
     )
     assert messages[0]["content"].startswith(LONG_NOVEL_WRITER_SYSTEM_PREFIX)
     assert "管理员补充系统规则" in messages[0]["content"]
-    assert messages[1]["content"] == "旧模板标题\n旧模板摘要\n旧模板正文"
+    assert "\n".join(message["content"] for message in messages[1:]) == "旧模板标题\n旧模板摘要\n旧模板正文"
 
 
 async def _create_outline(client, project_id, chapter_specs):
@@ -294,13 +294,16 @@ async def test_write_context_builds_bible_contract_and_filters_related_entities(
 
     messages = chapter_service.build_novel_write_messages(context)
     assert messages[0]["content"].startswith(LONG_NOVEL_WRITER_SYSTEM_PREFIX)
-    assert "【小说圣经】" in messages[1]["content"]
-    assert "【章节合同】" in messages[1]["content"]
-    assert "【实际前文事实证据（最高优先）】" in messages[1]["content"]
-    assert [message["role"] for message in messages] == ["system", "user"]
-    assert "苏岚的公开人物小传" not in messages[1]["content"]
-    assert "山顶疗养院" not in messages[1]["content"]
-    assert "私有隐藏设定" not in messages[1]["content"]
+    assert "【小说圣经】" in "\n".join(message["content"] for message in messages[1:])
+    assert "【章节合同】" in "\n".join(message["content"] for message in messages[1:])
+    assert "【实际前文事实证据（最高优先）】" in "\n".join(message["content"] for message in messages[1:])
+    assert [message["role"] for message in messages] == ["system", "user", "user", "user"]
+    assert all(message.get("_cache_stable") for message in messages[:-1])
+    assert "【卷信息】" in messages[2]["content"]
+    assert "【章节标题】" in messages[-1]["content"]
+    assert "苏岚的公开人物小传" not in "\n".join(message["content"] for message in messages[1:])
+    assert "山顶疗养院" not in "\n".join(message["content"] for message in messages[1:])
+    assert "私有隐藏设定" not in "\n".join(message["content"] for message in messages[1:])
 
 
 def test_agent_context_can_omit_project_story_state_without_affecting_default():
@@ -328,7 +331,7 @@ def test_agent_context_can_omit_project_story_state_without_affecting_default():
 
 
 @pytest.mark.anyio
-async def test_novel_write_builds_a_fresh_two_message_window_for_each_chapter(
+async def test_novel_write_builds_a_fresh_segmented_window_for_each_chapter(
     client,
     monkeypatch,
 ):
@@ -401,13 +404,13 @@ async def test_novel_write_builds_a_fresh_two_message_window_for_each_chapter(
     assert first_write.status_code == 200
     assert second_write.status_code == 200
     assert [[message["role"] for message in call] for call in calls] == [
-        ["system", "user"],
-        ["system", "user"],
+        ["system", "user", "user", "user"],
+        ["system", "user", "user", "user"],
     ]
     assert calls[0] is not calls[1]
-    assert "第二章专用合同标记" not in calls[0][1]["content"]
-    assert "第二章专用合同标记" in calls[1][1]["content"]
-    assert "第一章实际正文衔接标记" in calls[1][1]["content"]
+    assert "第二章专用合同标记" not in calls[0][-1]["content"]
+    assert "第二章专用合同标记" in calls[1][-1]["content"]
+    assert "第一章实际正文衔接标记" in calls[1][-1]["content"]
     assert all(message["role"] != "assistant" for message in calls[1])
 
 

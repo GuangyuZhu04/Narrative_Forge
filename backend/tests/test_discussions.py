@@ -61,6 +61,21 @@ async def _create_project(client):
 
 
 @pytest.mark.anyio
+async def test_new_discussions_and_resets_use_server_default_without_replacing_custom(client):
+    from app.llm.prompts.discussion import DEFAULT_DISCUSSION_SYSTEM_PROMPT
+
+    project_id = await _create_project(client)
+    path = f"/api/v1/projects/{project_id}/discussions"
+    custom = (await client.post(path, json={"system_prompt": "遵守作者自定义规则"})).json()
+    new = (await client.post(path, json={})).json()
+    assert new["system_prompt"] == DEFAULT_DISCUSSION_SYSTEM_PROMPT
+    previous = f"{path}/{custom['id']}"
+    assert (await client.get(previous)).json()["system_prompt"] == "遵守作者自定义规则"
+    reset = await client.put(previous, json={"system_prompt": None})
+    assert reset.json()["system_prompt"] == DEFAULT_DISCUSSION_SYSTEM_PROMPT
+
+
+@pytest.mark.anyio
 async def test_discussion_sends_multi_round_history(client, monkeypatch):
     project_id = await _create_project(client)
     create_response = await client.post(
@@ -98,14 +113,14 @@ async def test_discussion_sends_multi_round_history(client, monkeypatch):
     assert calls[0]["kwargs"]["temperature"] == 1.3
     assert calls[0]["kwargs"]["max_tokens"] == DISCUSSION_MAX_TOKENS
     assert calls[0]["messages"] == [
-        {"role": "system", "content": "你是小说顾问。"},
-        {"role": "user", "content": "帮我设计主角"},
+        {"role": "system", "content": "你是小说顾问。", "_cache_stable": True},
+        {"role": "user", "content": "帮我设计主角", "_cache_stable": True},
     ]
     assert calls[1]["messages"] == [
-        {"role": "system", "content": "你是小说顾问。"},
-        {"role": "user", "content": "帮我设计主角"},
+        {"role": "system", "content": "你是小说顾问。", "_cache_stable": True},
+        {"role": "user", "content": "帮我设计主角", "_cache_stable": True},
         {"role": "assistant", "content": "第一轮建议"},
-        {"role": "user", "content": "继续补充反派"},
+        {"role": "user", "content": "继续补充反派", "_cache_stable": True},
     ]
 
     detail_response = await client.get(
@@ -183,8 +198,8 @@ async def test_discussion_streams_response_and_saves_messages(client, monkeypatc
     assert calls[0]["kwargs"]["temperature"] == 1.3
     assert calls[0]["kwargs"]["max_tokens"] == DISCUSSION_MAX_TOKENS
     assert calls[0]["messages"] == [
-        {"role": "system", "content": "你是小说顾问。"},
-        {"role": "user", "content": "帮我设计冲突"},
+        {"role": "system", "content": "你是小说顾问。", "_cache_stable": True},
+        {"role": "user", "content": "帮我设计冲突", "_cache_stable": True},
     ]
 
     detail_response = await client.get(

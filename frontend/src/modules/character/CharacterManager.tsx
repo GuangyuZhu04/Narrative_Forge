@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { characterApi, getActiveLLMConfigId } from '@/services/api'
 import { Button } from '@/components/ui/Button'
+import { ThinkingDepthSelect } from '@/components/ThinkingDepthSelect'
+import { useThinkingDepth } from '@/features/writing/useThinkingDepth'
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import {
@@ -228,10 +230,12 @@ const characterToForm = (c: CharacterItem): typeof emptyForm => ({
 })
 
 export const CharacterManager: React.FC = () => {
+  const depth = useThinkingDepth()
   const { projectId } = useParams<{ projectId: string }>()
   const [characters, setCharacters] = useState<CharacterItem[]>([])
   const [showCreate, setShowCreate] = useState(false)
   const [showGenerate, setShowGenerate] = useState(false)
+  const [generating, setGenerating] = useState(false)
   const [showImport, setShowImport] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState(emptyForm)
@@ -434,14 +438,17 @@ export const CharacterManager: React.FC = () => {
       showToast('error', '请先配置 LLM')
       return
     }
+    setGenerating(true)
     try {
-      await characterApi.generateProfile(projectId, cfgId, genDesc)
+      await characterApi.generateProfile(projectId, cfgId, genDesc, depth.value)
       setGenDesc('')
       setShowGenerate(false)
       fetchCharacters()
       showToast('success', '人物生成成功')
     } catch {
       showToast('error', 'AI 生成人物失败，请检查 LLM 配置')
+    } finally {
+      setGenerating(false)
     }
   }
 
@@ -456,7 +463,8 @@ export const CharacterManager: React.FC = () => {
       const result = (await characterApi.importFromText(
         projectId,
         cfgId,
-        importText
+        importText,
+        depth.value
       )) as unknown as { count: number }
       const count = result.count || 0
       setImportText('')
@@ -946,6 +954,7 @@ export const CharacterManager: React.FC = () => {
               placeholder="描述你想要的人物特征，如：一个表面冷漠内心温柔的剑客，出身名门却流落江湖..."
             />
           </div>
+          <ThinkingDepthSelect depth={depth} disabled={generating} />
           <div className="flex justify-end gap-2">
             <Button
               variant="outline"
@@ -953,7 +962,9 @@ export const CharacterManager: React.FC = () => {
             >
               取消
             </Button>
-            <Button onClick={handleGenerate}>生成</Button>
+            <Button onClick={handleGenerate} disabled={generating || !genDesc.trim()}>
+              {generating ? '生成中…' : '生成'}
+            </Button>
           </div>
         </div>
       </Modal>
@@ -980,6 +991,7 @@ export const CharacterManager: React.FC = () => {
               placeholder={`示例：\n林墨寒，男，28岁，江湖人称"寒剑"。出身江南林家，幼年家族遭灭门之祸，被隐世高人救走并传授剑法。性格外冷内热，对亲近之人极为护短，对敌人毫不留情。习惯独来独往，不轻易相信他人。弱点是过于执着于复仇，容易冲动。...\n\n苏婉清，女，24岁，医谷传人。温婉聪慧，医术精湛...`}
             />
           </div>
+          <ThinkingDepthSelect depth={depth} disabled={importing} />
           <div className="flex items-center justify-between">
             <span className="text-xs text-gray-400">
               {importText.length > 0 && `${importText.length} 字`}

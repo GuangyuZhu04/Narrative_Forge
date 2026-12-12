@@ -9,13 +9,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db
 from app.models.llm_config import LLMConfig
 from app.core.security import encrypt_api_key
+from app.llm.providers.openai import OpenAIProvider, gpt6_model_family
 from app.llm.providers.openai_compatible import OpenAICompatibleProvider
+from app.llm.thinking import (
+    discover_levels, model_levels, supported_levels, validate_depth, validate_levels,
+)
 from app.services.llm_orchestrator import PROVIDER_MAP, llm_orchestrator
 from app.schemas.llm_config import (
     LLMConfigCreate,
     LLMConfigUpdate,
     LLMConfigResponse,
     LLMConfigTestResponse,
+    ThinkingPreview,
 )
 from app.core.exceptions import LLMConfigNotFoundException, LLMConfigInactiveException
 
@@ -23,10 +28,22 @@ router = APIRouter()
 
 MASKED_KEY = "****masked****"
 TEST_CONNECTION_MAX_TOKENS = 64
+REASONING_TEST_MAX_TOKENS = 4096
 
 
-def _test_connection_kwargs(provider: str) -> dict:
-    kwargs = {"max_tokens": TEST_CONNECTION_MAX_TOKENS}
+def _test_connection_kwargs(
+    provider: str, model_name: str = "", depth: str | None = None,
+    levels: list[str] | None = None,
+) -> dict:
+    if depth is not None:
+        # Test the same setting the writer will use. Leave room for hidden
+        # tokens, including explicit budget-based models.
+        budget = int(depth) if depth.isdecimal() and provider in {"google", "anthropic"} else 0
+        return {
+            "max_tokens": min(32768, max(REASONING_TEST_MAX_TOKENS, budget + TEST_CONNECTION_MAX_TOKENS)),
+            "_thinking_depth": depth,
+        }
+    kwargs = {"max_tokens": TEST_CONNECTION_MAX_TOKENS, "_thinking_depth": None}
     if provider == "deepseek":
         kwargs.update(
             {
@@ -35,6 +52,11 @@ def _test_connection_kwargs(provider: str) -> dict:
                 "reasoning_effort": None,
             }
         )
+    elif provider == "openai" and gpt6_model_family(model_name or OpenAIProvider.DEFAULT_MODEL):
+        # The output limit includes hidden reasoning tokens, even for "OK".
+        kwargs["max_tokens"] = REASONING_TEST_MAX_TOKENS
+        if levels is None or "low" in levels:
+            kwargs["reasoning"] = {"effort": "low"}
     return kwargs
 
 
@@ -58,19 +80,63 @@ def _safe_connection_error(error: Exception, provider: object) -> str:
     return message[:500]
 
 
+def _config_response(config: LLMConfig) -> dict:
+    payload = LLMConfigResponse.model_validate(config).model_dump()
+    params = config.default_params or {}
+    payload["api_key_encrypted"] = MASKED_KEY
+    payload["thinking_levels"] = supported_levels(
+        config.provider, config.model_name, config.base_url, params
+    )
+    payload["thinking_depth"] = params.get("_thinking_depth")
+    return payload
+
+
+def _apply_thinking_settings(config: LLMConfig, changes: dict, *, switched=False):
+    params = dict(config.default_params or {})
+    # A different endpoint or model cannot inherit the previous model's enum.
+    for key in ("thinking_levels", "thinking_depth"):
+        if switched or key in changes:
+            params.pop("_" + key, None)
+        if changes.get(key) is not None:
+            params["_" + key] = changes[key]
+    if "_thinking_levels" in params:
+        params["_thinking_levels"] = validate_levels(params["_thinking_levels"])
+    levels = supported_levels(config.provider, config.model_name, config.base_url, params)
+    if "thinking_levels" in changes and "thinking_depth" not in changes:
+        if params.get("_thinking_depth") not in levels:
+            params.pop("_thinking_depth", None)
+    validate_depth(params.get("_thinking_depth"), levels)
+    config.default_params = params
+
+
+@router.post("/thinking-levels")
+async def preview_thinking_levels(data: ThinkingPreview):
+    return {"levels": model_levels(data.provider, data.model_name, data.base_url)}
+
+
+@router.get("/{config_id}/thinking-levels")
+async def discover_thinking_levels(config_id: str, db: AsyncSession = Depends(get_db)):
+    config = await db.get(LLMConfig, config_id)
+    if not config:
+        raise LLMConfigNotFoundException()
+    if not config.is_active:
+        raise LLMConfigInactiveException()
+    return {"levels": await discover_levels(config)}
+
+
 @router.get("")
 async def list_configs(db: AsyncSession = Depends(get_db)):
     from sqlalchemy import select
 
     result = await db.execute(select(LLMConfig))
     configs = result.scalars().all()
-    data = []
-    for c in configs:
-        resp = LLMConfigResponse.model_validate(c)
-        resp_dict = resp.model_dump()
-        resp_dict["api_key_encrypted"] = MASKED_KEY
-        data.append(resp_dict)
-    return {"data": data}
+    return {"data": [_config_response(c) for c in configs]}
+
+
+@router.get("/usage")
+async def get_usage():
+    """Read-only counters for this backend process; no credentials or prose."""
+    return llm_orchestrator.usage_metrics.snapshot()
 
 
 @router.get("/{config_id}")
@@ -80,10 +146,7 @@ async def get_config(
     config = await db.get(LLMConfig, config_id)
     if not config:
         raise LLMConfigNotFoundException()
-    resp = LLMConfigResponse.model_validate(config)
-    resp_dict = resp.model_dump()
-    resp_dict["api_key_encrypted"] = MASKED_KEY
-    return resp_dict
+    return _config_response(config)
 
 
 @router.post("", response_model=LLMConfigResponse, status_code=201)
@@ -99,13 +162,11 @@ async def create_config(
         default_params=data.default_params,
         rate_limit=data.rate_limit,
     )
+    _apply_thinking_settings(config, data.model_dump(exclude_unset=True))
     db.add(config)
     await db.commit()
     await db.refresh(config)
-    resp = LLMConfigResponse.model_validate(config)
-    resp_dict = resp.model_dump()
-    resp_dict["api_key_encrypted"] = MASKED_KEY
-    return resp_dict
+    return _config_response(config)
 
 
 @router.put("/{config_id}")
@@ -124,15 +185,28 @@ async def update_config(
         )
     elif "api_key" in update_data:
         del update_data["api_key"]
+    switched = any(
+        key in update_data and update_data[key] != getattr(config, key)
+        for key in ("provider", "model_name", "base_url")
+    )
+    thinking = {
+        key: update_data.pop(key)
+        for key in ("thinking_levels", "thinking_depth") if key in update_data
+    }
+    if "default_params" in update_data and not switched:
+        # Keep independent top-level settings on updates from older clients.
+        persisted = {
+            key: value for key, value in (config.default_params or {}).items()
+            if key in {"_thinking_depth", "_thinking_levels"}
+        }
+        update_data["default_params"] = {**persisted, **(update_data["default_params"] or {})}
     for key, value in update_data.items():
         setattr(config, key, value)
+    _apply_thinking_settings(config, thinking, switched=switched)
     await db.commit()
     await db.refresh(config)
     llm_orchestrator.invalidate(config_id)
-    resp = LLMConfigResponse.model_validate(config)
-    resp_dict = resp.model_dump()
-    resp_dict["api_key_encrypted"] = MASKED_KEY
-    return resp_dict
+    return _config_response(config)
 
 
 @router.delete("/{config_id}", status_code=204)
@@ -171,15 +245,23 @@ async def test_config(
             }
         )
         started = time.perf_counter()
-        await provider.chat_completion(
+        await llm_orchestrator.response_with_provider(
+            config_id,
+            provider,
             [
                 {
                     "role": "system",
-                    "content": "You are testing an API connection. Reply with exactly OK.",
+                    "content": "Connection check. Reply with the two uppercase letters OK and nothing else.",
                 },
                 {"role": "user", "content": "OK"},
             ],
-            **_test_connection_kwargs(config.provider),
+            **_test_connection_kwargs(
+                config.provider, config.model_name,
+                (config.default_params or {}).get("_thinking_depth"),
+                supported_levels(
+                    config.provider, config.model_name, config.base_url, config.default_params or {}
+                ),
+            ),
         )
         latency_ms = int((time.perf_counter() - started) * 1000)
         return LLMConfigTestResponse(

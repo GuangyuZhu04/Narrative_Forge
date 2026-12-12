@@ -166,11 +166,12 @@ async def test_openai_stream_eof_without_terminal_raises(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_deepseek_v4_pro_streams_from_responses_endpoint(monkeypatch):
+@pytest.mark.parametrize("model", ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"])
+async def test_deepseek_models_stream_from_responses_endpoint(monkeypatch, model):
     from app.llm.providers import deepseek as deepseek_module
 
     provider = DeepSeekProvider(
-        _config("deepseek", "deepseek-v4-pro", "https://api.deepseek.com")
+        _config("deepseek", model, "https://api.deepseek.com")
     )
     requests: list[dict] = []
     _patch_stream_client(
@@ -183,7 +184,7 @@ async def test_deepseek_v4_pro_streams_from_responses_endpoint(monkeypatch):
                 "type": "response.completed",
                 "response": {
                     "id": "resp_pro_stream",
-                    "model": "deepseek-v4-pro",
+                    "model": model,
                     "status": "completed",
                     "output": [],
                     "usage": {
@@ -211,6 +212,7 @@ async def test_deepseek_v4_pro_streams_from_responses_endpoint(monkeypatch):
         "https://api.deepseek.com/responses",
     )
     assert requests[0]["kwargs"]["json"]["max_output_tokens"] == 123
+    assert requests[0]["kwargs"]["json"]["model"] == model
     assert events[0] == {"type": "thinking", "content": "思考"}
     assert events[1] == {"type": "content", "content": "正文"}
     assert events[2]["type"] == "usage"

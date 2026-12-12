@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.llm.prompts.chapter import CHARACTER_IMPORT_SYSTEM
+from app.llm.prompts.consistency import CONSISTENCY_SYSTEM_PROMPTS
 from app.llm.prompts.novel_polish import (
     NOVEL_POLISH_DEFAULT_SUGGESTIONS,
     NOVEL_POLISH_SYSTEM,
@@ -64,6 +65,16 @@ CHAPTER_EXPAND_TEMPERATURE_KEY = "chapter_expand.temperature"
 CHAPTER_SUMMARIZE_TEMPERATURE_KEY = "chapter_summarize.temperature"
 CHAPTER_DIALOGUE_TEMPERATURE_KEY = "chapter_dialogue.temperature"
 CONSISTENCY_ANALYSIS_TEMPERATURE_KEY = "consistency_analysis.temperature"
+CONSISTENCY_ANALYSIS_TITLES = {
+    "character_personality": "人物性格一致性",
+    "plot_consistency": "剧情一致性",
+    "plot_continuity": "剧情连贯性",
+    "content_consistency": "内容一致性",
+}
+CONSISTENCY_ANALYSIS_SYSTEM_KEYS = {
+    dimension: f"consistency_analysis.{dimension}_system"
+    for dimension in CONSISTENCY_ANALYSIS_TITLES
+}
 DISCUSSION_TEMPERATURE_KEY = "discussion.temperature"
 NOVEL_AGENT_BLUEPRINT_SYSTEM_KEY = "novel_agent.blueprint_system"
 NOVEL_AGENT_BLUEPRINT_USER_TEMPLATE_KEY = "novel_agent.blueprint_user_template"
@@ -119,28 +130,28 @@ PROMPT_DEFINITIONS: tuple[PromptDefinition, ...] = (
         NOVEL_WRITE_SYSTEM_KEY,
         "AI 编写",
         "章节正文生成 system prompt",
-        "控制 AI 编写整章正文时的角色、原则、输出边界和质量要求。",
+        "控制 AI 编写正文、跨卷多章参考、人物状态与伏笔承接；自定义规则保留，程序仍附加正文生成内核。",
         NOVEL_WRITE_SYSTEM,
     ),
     PromptDefinition(
         NOVEL_WRITE_USER_TEMPLATE_KEY,
         "AI 编写",
         "章节正文生成用户模板",
-        "定义大纲、卷、章节摘要、人物、前文和文风等输入信息如何拼接给模型。",
+        "定义大纲、人物、前文与文风的拼接；{prerequisite_context} 为所选前置正文，旧模板缺少该项时自动追加。",
         NOVEL_WRITE_USER,
     ),
     PromptDefinition(
         NOVEL_WRITE_CONTINUATION_USER_KEY,
         "AI 编写",
         "自动续写用户提示",
-        "模型输出长度受限时，继续补完当前章节所使用的提示。",
+        "模型输出受限时补完当前章节，继续遵守原有多章前置参考和整章字数目标。",
         NOVEL_WRITE_CONTINUATION_USER,
     ),
     PromptDefinition(
         NOVEL_WRITE_PREVIOUS_SUMMARY_SYSTEM_KEY,
         "AI 编写",
         "前文背景总结 system prompt",
-        "在 AI 编写输入面板中总结当前卷前文背景时使用。",
+        "总结自动前文与所选跨卷、非连续章节，保留来源、不确定性、人物状态与伏笔。",
         NOVEL_PREVIOUS_CONTEXT_SUMMARY_SYSTEM,
     ),
     PromptDefinition(
@@ -330,6 +341,16 @@ PROMPT_DEFINITIONS: tuple[PromptDefinition, ...] = (
         "控制章节编辑器中 AI 生成对话的发散度；默认 1.3，兼顾角色声音和稳定叙事。",
         "1.3",
     ),
+    *(
+        PromptDefinition(
+            CONSISTENCY_ANALYSIS_SYSTEM_KEYS[dimension],
+            "一致性分析",
+            f"{title} system prompt",
+            "下次分析请求即时读取。可调整本维度审校重点；程序仍保留多章参考的证据边界和 JSON 输出约定。",
+            CONSISTENCY_SYSTEM_PROMPTS[dimension],
+        )
+        for dimension, title in CONSISTENCY_ANALYSIS_TITLES.items()
+    ),
     temperature_definition(
         CONSISTENCY_ANALYSIS_TEMPERATURE_KEY,
         "一致性分析",
@@ -473,14 +494,16 @@ class SystemPromptService:
 
     async def _get_row(self, db: AsyncSession, key: str) -> SystemPromptSetting | None:
         result = await db.execute(
-            select(SystemPromptSetting).where(SystemPromptSetting.setting_key == key)
+            select(SystemPromptSetting)
+            .where(SystemPromptSetting.setting_key == key)
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
     async def _load_rows(
         self, db: AsyncSession, keys: list[str] | None = None
     ) -> dict[str, SystemPromptSetting]:
-        stmt = select(SystemPromptSetting)
+        stmt = select(SystemPromptSetting).execution_options(populate_existing=True)
         if keys is not None:
             stmt = stmt.where(SystemPromptSetting.setting_key.in_(keys))
         result = await db.execute(stmt)
@@ -490,7 +513,7 @@ class SystemPromptService:
         self, definition: PromptDefinition, row: SystemPromptSetting | None
     ) -> SystemPromptSettingResponse:
         is_custom = bool(row and row.is_custom)
-        value = row.value if row else definition.default_value
+        value = row.value if is_custom else definition.default_value
         effective_value = value if is_custom else definition.default_value
         return SystemPromptSettingResponse(
             key=definition.key,

@@ -1,7 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
-import { useParams } from 'react-router-dom'
+import { useMatch, useParams } from 'react-router-dom'
+import { useObjectUrl } from '@/utils/useObjectUrl'
 import { audiobookApi, characterApi, llmConfigApi } from '@/services/api'
+import { ThinkingDepthSelect } from '@/components/ThinkingDepthSelect'
+import { useThinkingDepth } from '@/features/writing/useThinkingDepth'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
@@ -67,6 +70,8 @@ interface ConfigForm {
 const jobStatusLabel: Record<AudiobookJob['status'], string> = {
   queued: '等待中',
   processing: '生成中',
+  snapshot_queued: '备份时等待生成',
+  snapshot_processing: '备份时正在生成',
   completed: '已完成',
   failed: '失败',
   cancelled: '已取消',
@@ -142,6 +147,8 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   embedded = false,
 }) => {
   const { projectId: routeProjectId } = useParams<{ projectId: string }>()
+  const onAudiobookPage = !!useMatch('/projects/:projectId/audiobook')
+  const active = settingsOnly || onAudiobookPage
   const projectId = projectIdOverride || routeProjectId
   const [configId, setConfigId] = useState<string | null>(null)
   const [form, setForm] = useState<ConfigForm | null>(null)
@@ -158,6 +165,7 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   const [creating, setCreating] = useState(false)
   const [llmConfigs, setLlmConfigs] = useState<LLMConfig[]>([])
   const [selectedLlmConfigId, setSelectedLlmConfigId] = useState('')
+  const depth = useThinkingDepth(llmConfigs.find((item) => item.id === selectedLlmConfigId) ?? null)
   const [apiDocumentation, setApiDocumentation] = useState('')
   const [parsingDocs, setParsingDocs] = useState(false)
   const [parseWarnings, setParseWarnings] = useState<string[]>([])
@@ -174,19 +182,22 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   const [designVoiceId, setDesignVoiceId] = useState('')
   const [designWatermark, setDesignWatermark] = useState(false)
   const [designingVoice, setDesigningVoice] = useState(false)
-  const [designedTrialUrl, setDesignedTrialUrl] = useState<string | null>(null)
+  const [designedTrial, setDesignedTrial] = useState<Blob | null>(null)
+  const designedTrialUrl = useObjectUrl(active ? designedTrial : null)
+  const previewRequest = useRef<AbortController | null>(null)
+  const releaseAudio = useRef<(() => void) | null>(null)
   const [deleteVoiceId, setDeleteVoiceId] = useState('')
   const [deleteVoiceType, setDeleteVoiceType] = useState<
     Exclude<AudiobookVoiceType, 'system'>
   >('voice_generation')
   const [deletingVoiceId, setDeletingVoiceId] = useState<string | null>(null)
 
-  const loadJobs = useCallback(async () => {
+  const loadJobs = useCallback(async (signal?: AbortSignal) => {
     if (!projectId) return
-    const response = (await audiobookApi.listJobs(projectId)) as unknown as {
+    const response = (await audiobookApi.listJobs(projectId, signal)) as unknown as {
       data: AudiobookJob[]
     }
-    setJobs(response.data || [])
+    if (!signal?.aborted) setJobs(response.data || [])
   }, [projectId])
 
   useEffect(() => {
@@ -267,12 +278,16 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
   )
 
   useEffect(() => {
-    if (!hasActiveJobs) return
-    const timer = window.setInterval(() => {
-      loadJobs().catch(() => undefined)
-    }, 2000)
-    return () => window.clearInterval(timer)
-  }, [hasActiveJobs, loadJobs])
+    if (!active || !hasActiveJobs) return
+    const request = new AbortController()
+    let timer: number
+    const poll = async () => {
+      await loadJobs(request.signal).catch(() => undefined)
+      if (!request.signal.aborted) timer = window.setTimeout(poll, 2000)
+    }
+    timer = window.setTimeout(poll, 2000)
+    return () => { request.abort(); clearTimeout(timer) }
+  }, [active, hasActiveJobs, loadJobs])
 
   const scopeOptions = useMemo(() => {
     if (!scopes) return []
@@ -321,12 +336,11 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
     return isMiniMaxUrl(form?.base_url || '')
   }, [form])
 
-  useEffect(
-    () => () => {
-      if (designedTrialUrl) URL.revokeObjectURL(designedTrialUrl)
-    },
-    [designedTrialUrl]
-  )
+  const stopPreview = useCallback(() => {
+    previewRequest.current?.abort()
+    releaseAudio.current?.()
+  }, [])
+  useEffect(() => stopPreview, [active, projectId, stopPreview])
 
   const updateForm = <K extends keyof ConfigForm>(key: K, value: ConfigForm[K]) => {
     setForm((current) => (current ? { ...current, [key]: value } : current))
@@ -393,13 +407,10 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
         ...current.filter((voice) => voice.voice_id !== result.voice.voice_id),
       ])
       setDesignVoiceId(result.voice.voice_id)
-      const trialUrl = URL.createObjectURL(
-        audioBlobFromBase64(
+      setDesignedTrial(audioBlobFromBase64(
           result.trial_audio_base64,
           result.trial_audio_content_type || 'audio/mpeg'
-        )
-      )
-      setDesignedTrialUrl(trialUrl)
+      ))
       setNotice({
         type: 'success',
         text: `音色 ${result.voice.voice_id} 已设计完成，可设为旁白或分配给人物。`,
@@ -552,7 +563,8 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
       const suggestion = (await audiobookApi.parseDocs(
         projectId,
         selectedLlmConfigId,
-        apiDocumentation
+        apiDocumentation,
+        depth.value
       )) as unknown as AudiobookApiSuggestion
       setForm((current) =>
         current
@@ -592,23 +604,43 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
       setNotice({ type: 'error', text: '请先保存配置再试听' })
       return
     }
+    stopPreview()
+    const request = new AbortController()
+    previewRequest.current = request
     setPreviewing(true)
     setNotice(null)
     try {
       const blob = (await audiobookApi.preview(
         projectId,
         '欢迎使用文脉工坊有声书功能。',
-        form.narrator_voice
+        form.narrator_voice,
+        request.signal
       )) as unknown as Blob
+      if (request.signal.aborted) return
+      const audio = new Audio()
       const url = URL.createObjectURL(blob)
-      const audio = new Audio(url)
-      audio.onended = () => URL.revokeObjectURL(url)
-      audio.onerror = () => URL.revokeObjectURL(url)
+      const release = () => {
+        if (releaseAudio.current !== release) return
+        releaseAudio.current = null
+        audio.onended = audio.onerror = null
+        audio.pause()
+        audio.removeAttribute('src')
+        audio.load()
+        URL.revokeObjectURL(url)
+      }
+      releaseAudio.current = release
+      audio.onended = audio.onerror = release
+      audio.src = url
       await audio.play()
     } catch (error) {
+      if (request.signal.aborted) return
+      releaseAudio.current?.()
       setNotice({ type: 'error', text: errorMessage(error, '试听失败') })
     } finally {
-      setPreviewing(false)
+      if (previewRequest.current === request) {
+        previewRequest.current = null
+        setPreviewing(false)
+      }
     }
   }
 
@@ -635,7 +667,8 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
         projectId,
         scopeType,
         scopeId || null,
-        selectedLlmConfigId
+        selectedLlmConfigId,
+        depth.value
       )
       await loadJobs()
       setNotice({
@@ -785,6 +818,7 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
                   : [{ value: '', label: '请先到系统设置添加 LLM 配置' }]
               }
             />
+            <ThinkingDepthSelect depth={depth} disabled={parsingDocs || creating} />
             <div className="space-y-1">
               <label className="block text-sm font-medium text-gray-700">
                 语音 API 文档
@@ -1372,6 +1406,7 @@ export const AudiobookPanel: React.FC<AudiobookPanelProps> = ({
                       : [{ value: '', label: '请先到系统设置添加 LLM 配置' }]
                   }
                 />
+                <ThinkingDepthSelect depth={depth} disabled={parsingDocs || creating} />
                 <Select
                   label="范围"
                   value={scopeType}

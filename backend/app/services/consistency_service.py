@@ -1,13 +1,19 @@
 import asyncio
 import json
+from copy import deepcopy
 from typing import AsyncIterator
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.core.exceptions import ValidationException
 from app.llm.json_mode import json_object_response_kwargs
+from app.llm.prompt_cache import cache_endpoint
 from app.llm.prompts.consistency import (
+    CONSISTENCY_COMMON_USER,
+    CONSISTENCY_REVIEW_RULES,
+    CONSISTENCY_SYSTEM_PROMPTS,
     CONSISTENCY_CHARACTER_PERSONALITY_SYSTEM,
     CONSISTENCY_CHARACTER_PERSONALITY_USER,
     CONSISTENCY_CONTENT_CONSISTENCY_SYSTEM,
@@ -16,14 +22,18 @@ from app.llm.prompts.consistency import (
     CONSISTENCY_PLOT_CONSISTENCY_USER,
     CONSISTENCY_PLOT_CONTINUITY_SYSTEM,
     CONSISTENCY_PLOT_CONTINUITY_USER,
+    build_consistency_system_prompt,
 )
 from app.models.analysis import AnalysisReport
 from app.models.chapter import Chapter
 from app.models.character import Character
+from app.models.llm_config import LLMConfig
 from app.models.outline import Outline, OutlineNode
 from app.models.project import Project
 from app.services.llm_orchestrator import llm_orchestrator
+from app.services.story_context import STORY_RULE_KEYS, project_settings
 from app.services.system_prompt_service import (
+    CONSISTENCY_ANALYSIS_SYSTEM_KEYS,
     CONSISTENCY_ANALYSIS_TEMPERATURE_KEY,
     system_prompt_service,
 )
@@ -72,6 +82,7 @@ class ConsistencyService:
         chapter_id: str,
         llm_config_id: str,
         dimensions: list[str] | None = None,
+        reference_chapter_ids: list[str] | None = None,
     ) -> dict | None:
         chapter = await self.get_active_chapter(db, project_id, chapter_id)
         if not chapter:
@@ -79,23 +90,51 @@ class ConsistencyService:
 
         normalized_dimensions = self.normalize_dimensions(dimensions)
         characters = await self.get_project_characters(db, project_id)
-        context = await self._assemble_context(db, project_id, chapter)
+        context = await self._assemble_context(db, project_id, chapter, reference_chapter_ids)
         context["character_profiles"] = self.format_character_profiles(characters)
         temperature = await system_prompt_service.get_effective_float(
             db, CONSISTENCY_ANALYSIS_TEMPERATURE_KEY
         )
-
-        tasks = [
-            self._analyze_dimension(llm_config_id, dim, context, temperature)
+        prompt_values = await system_prompt_service.get_effective_values(
+            db, [CONSISTENCY_ANALYSIS_SYSTEM_KEYS[dim] for dim in normalized_dimensions]
+        )
+        context["analysis_system_prompts"] = {
+            dim: build_consistency_system_prompt(prompt_values[CONSISTENCY_ANALYSIS_SYSTEM_KEYS[dim]], dim)
             for dim in normalized_dimensions
+        }
+
+        context["shared_evidence"] = self._format_analysis_user(CONSISTENCY_COMMON_USER, context)
+        defaults = [
+            dim for dim in normalized_dimensions
+            if context["analysis_system_prompts"][dim] == CONSISTENCY_SYSTEM_PROMPTS[dim]
         ]
-        task_results = await asyncio.gather(*tasks, return_exceptions=True)
+        # Reuse the first real review as the cache writer. A cold four-way
+        # fan-out can otherwise pay for the entire manuscript four times.
+        # Byte length is a scheduling heuristic, not a provider token estimate.
+        first = None
+        if len(defaults) > 1 and len(context["shared_evidence"].encode("utf-8")) >= 4096:
+            config = await db.get(LLMConfig, llm_config_id)
+            if (config and (config.default_params or {}).get("prompt_cache_enabled") is not False
+                    and cache_endpoint(config.provider, config.base_url, config.default_params or {})):
+                first = defaults[0]
+
+        async def review(dim: str):
+            try:
+                return await self._analyze_dimension(llm_config_id, dim, context, temperature)
+            except Exception as error:
+                return error
+
+        completed = {}
+        if first:
+            completed[first] = await review(first)
+        remaining = [dim for dim in normalized_dimensions if dim != first]
+        responses = await asyncio.gather(*(review(dim) for dim in remaining))
+        completed.update(zip(remaining, responses))
 
         results = {}
-        failed_dimensions: set[str] = set()
-        for dim, result in zip(normalized_dimensions, task_results):
+        for dim in normalized_dimensions:
+            result = completed[dim]
             if isinstance(result, Exception):
-                failed_dimensions.add(dim)
                 results[dim] = {
                     "issues": [],
                     "suggestions": [],
@@ -106,6 +145,13 @@ class ConsistencyService:
             else:
                 results[dim] = {**result, "status": "completed"}
 
+        await self.save_reports(db, project_id, chapter_id, results, context.get("analysis_context"))
+        return results
+
+    async def save_reports(
+        self, db: AsyncSession, project_id: str, chapter_id: str,
+        results: dict, analysis_context: dict | None,
+    ) -> None:
         existing_reports = list(
             (
                 await db.execute(
@@ -122,20 +168,31 @@ class ConsistencyService:
             await db.delete(report)
 
         for dim, result in results.items():
+            record = deepcopy(analysis_context)
+            if record is not None:
+                template = DIMENSION_PROMPTS[dim][1]
+                automatic = record.get("automatic_chapters", [])
+                previous = [item for item in automatic if item["position"] == "previous"]
+                following = [item for item in automatic if item["position"] == "next"]
+                included = previous if "{previous_summary}" in template else (
+                    previous[-1:] if "{previous_chapter_context}" in template else []
+                )
+                if "{next_chapter_context}" in template:
+                    included += following
+                record["automatic_chapters"] = included
             db.add(
                 AnalysisReport(
                     project_id=project_id,
                     chapter_id=chapter_id,
                     analysis_type=dim,
-                    status=("failed" if dim in failed_dimensions else "completed"),
+                    status=result.get("status", "completed"),
                     issues=result.get("issues", []),
                     suggestions=result.get("suggestions", []),
                     score=result.get("score"),
+                    analysis_context=record,
                 )
             )
         await db.commit()
-
-        return results
 
     def normalize_dimensions(self, dimensions: list[str] | None = None) -> list[str]:
         requested = dimensions or DEFAULT_CONSISTENCY_DIMENSIONS
@@ -174,7 +231,8 @@ class ConsistencyService:
                 .where(Chapter.project_id == project_id)
                 .where(Outline.project_id == project_id)
                 .where(OutlineNode.node_type == "CHAPTER")
-                .order_by(parent.sort_order, OutlineNode.sort_order, Chapter.sort_order)
+                .order_by(parent.sort_order, OutlineNode.sort_order, Chapter.sort_order,
+                          Chapter.created_at, Chapter.id)
             )
         ).all()
         return [
@@ -185,30 +243,75 @@ class ConsistencyService:
                 "summary": node.summary or chapter.summary,
                 "volume_title": volume_title,
                 "sort_order": node.sort_order,
+                "outline_id": node.outline_id,
+                "has_content": bool((chapter.content or "").strip()),
+                "content_length": len((chapter.content or "").strip()),
+                "updated_at": chapter.updated_at.isoformat(),
             }
             for chapter, node, volume_title, _volume_order in rows
         ]
 
     async def _assemble_context(
-        self, db: AsyncSession, project_id: str, chapter: Chapter
+        self, db: AsyncSession, project_id: str, chapter: Chapter,
+        reference_chapter_ids: list[str] | None = None,
     ) -> dict:
         chapter_info = await self._get_chapter_info(db, chapter)
         project = await db.get(Project, project_id)
-        settings: dict = {}
-        if project and project.settings:
-            try:
-                parsed_settings = json.loads(project.settings)
-                if isinstance(parsed_settings, dict):
-                    settings = parsed_settings
-            except (TypeError, json.JSONDecodeError):
-                settings = {}
+        settings = project_settings(project.settings if project else None)
         previous_sources = await self._get_neighbor_sources(
             db, project_id, chapter, before=True, limit=3
         )
         next_sources = await self._get_neighbor_sources(
             db, project_id, chapter, before=False, limit=1
         )
+        selection = await self.get_reference_context(
+            db, project_id, chapter, reference_chapter_ids
+        )
+        selected_ids = set(selection["reference_chapter_ids"])
+        selected_options = [
+            item for item in selection["reference_chapters"] if item["id"] in selected_ids
+        ]
+        reference_chapters = list((await db.execute(
+            select(Chapter).where(Chapter.project_id == project_id, Chapter.id.in_(selected_ids))
+        )).scalars().all()) if selected_ids else []
+        chapters_by_id = {item.id: item for item in reference_chapters}
+        if selected_ids != chapters_by_id.keys():
+            raise ValidationException("参考章节已变更，请刷新后重新选择")
+        generation_ids = {
+            item["id"] for item in (selection["generation_context"] or {}).get("prerequisite_chapters", [])
+        }
+        selected_options = [
+            {**item, "origin": "generation" if item["id"] in generation_ids else "additional"}
+            for item in selected_options
+        ]
+        reference_snapshots = [
+            {
+                **{key: item[key] for key in (
+                    "id", "title", "volume_title", "updated_at", "content_length", "position"
+                )},
+                "origin": "generation" if item["id"] in generation_ids else "additional",
+            }
+            for item in selected_options
+        ]
         return {
+            "reference_context": self._format_reference_context(selected_options, chapters_by_id),
+            "analysis_context": {
+                "generation_context": selection["generation_context"],
+                "reference_chapters": reference_snapshots,
+                "unavailable_generation_chapters": selection["unavailable_generation_chapters"],
+                "automatic_chapters": [
+                    {
+                        **{key: source[key] for key in ("id", "title", "updated_at")},
+                        "position": position,
+                    }
+                    for sources, position in ((previous_sources, "previous"), (next_sources, "next"))
+                    for source in sources
+                ],
+                "target_chapter": {
+                    "id": chapter.id, "title": chapter_info["title"],
+                    "updated_at": chapter.updated_at.isoformat(),
+                },
+            },
             "chapter_content": chapter.content or "",
             "chapter_title": chapter_info["title"],
             "chapter_summary": chapter_info["summary"] or "暂无章节摘要",
@@ -229,6 +332,7 @@ class ConsistencyService:
                         "core_promise",
                         "theme",
                         "world_rules",
+                        *STORY_RULE_KEYS,
                         "long_term_hooks",
                         "ending_direction",
                         "story_state",
@@ -246,6 +350,73 @@ class ConsistencyService:
                 next_sources[0] if next_sources else None
             ),
         }
+
+    async def get_reference_context(
+        self, db: AsyncSession, project_id: str, chapter: Chapter,
+        reference_chapter_ids: list[str] | None = None,
+    ) -> dict:
+        options = await self.get_active_chapter_options(db, project_id)
+        current_index = next(
+            (index for index, item in enumerate(options) if item["id"] == chapter.id), None
+        )
+        if current_index is None:
+            raise ValidationException("当前章节已不在作品目录中，请刷新后重试")
+        current_outline = options[current_index]["outline_id"]
+        candidates = [
+            {
+                **item,
+                "position": (
+                    "其他大纲" if item["outline_id"] != current_outline
+                    else "前文" if index < current_index else "后文"
+                ),
+            }
+            for index, item in enumerate(options) if item["id"] != chapter.id
+        ]
+        generation_context = deepcopy(chapter.generation_context)
+        generation_references = (generation_context or {}).get("prerequisite_chapters", [])
+        available = {item["id"]: item for item in candidates if item["has_content"]}
+        unavailable = [
+            {**item, "reason": "章节已删除、不在当前目录或暂无正文"}
+            for item in generation_references if item["id"] not in available
+        ]
+        selected_ids = (
+            {item["id"] for item in generation_references if item["id"] in available}
+            if reference_chapter_ids is None else set(reference_chapter_ids)
+        )
+        if selected_ids - available.keys():
+            raise ValidationException("参考章节必须是当前作品目录中有正文的其他章节，请刷新后重新选择")
+        return {
+            "chapter_id": chapter.id,
+            "generation_context": generation_context,
+            "reference_chapters": candidates,
+            "reference_chapter_ids": [item["id"] for item in candidates if item["id"] in selected_ids],
+            "unavailable_generation_chapters": unavailable,
+        }
+
+    @staticmethod
+    def _format_reference_context(options: list[dict], chapters_by_id: dict[str, Chapter]) -> str:
+        if not options:
+            return ""
+        limit = min(6000, 30000 // len(options))
+        parts = [
+            "## 本次选择的参考章节\n"
+            "以下为分析时读取的已保存正文，用于核对当前章的人物、情节、衔接与设定。"
+            "章节可能跨卷或不连续，不应推断缺失章节的经历。"
+            "后文仅用于反向核对，不能要求本章人物提前知道后文信息。其他大纲的材料须先核对是否适用。"
+        ]
+        for option in options:
+            chapter = chapters_by_id[option["id"]]
+            content = (chapter.content or "").strip()
+            if len(content) > limit:
+                head = limit // 2
+                content = content[:head] + "\n[中间正文已省略]\n" + content[-(limit - head):]
+            title = " / ".join(filter(None, [option.get("volume_title"), option["title"]]))
+            origin = "生成时选中的前置章节" if option.get("origin") == "generation" else "本次追加参考"
+            parts.append(
+                f"【参考章节：{title}；{option['position']}；来源：{origin}】\n"
+                f"摘要：{(option.get('summary') or '暂无摘要')[:600]}\n已写正文：\n{content}"
+            )
+        return "\n\n".join(parts)
 
     async def _get_chapter_info(self, db: AsyncSession, chapter: Chapter) -> dict:
         node = await self._get_active_outline_node(db, chapter)
@@ -357,6 +528,8 @@ class ConsistencyService:
         content = ((chapter.content if chapter else "") or "").strip()
         excerpt = content[-3000:] if tail else content[:3000]
         return {
+            "id": chapter.id if chapter else "",
+            "updated_at": chapter.updated_at.isoformat() if chapter else "",
             "title": title or "未命名章节",
             "summary": (summary or "").strip(),
             "content": excerpt,
@@ -421,17 +594,76 @@ class ConsistencyService:
     async def _analyze_dimension(
         self, llm_config_id: str, dimension: str, context: dict, temperature: float
     ) -> dict:
-        system, user_template = DIMENSION_PROMPTS[dimension]
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user_template.format(**context)},
-        ]
+        system, _ = DIMENSION_PROMPTS[dimension]
+        system = context.get("analysis_system_prompts", {}).get(dimension, system)
         response = await llm_orchestrator.chat(
             llm_config_id,
-            messages,
+            self._analysis_messages(context, dimension, system),
             temperature=temperature,
             **json_object_response_kwargs(),
         )
+        return self.parse_dimension_result(response)
+
+    @classmethod
+    def _analysis_messages(cls, context: dict, dimension: str, system: str) -> list[dict]:
+        _, template = DIMENSION_PROMPTS[dimension]
+        if system != CONSISTENCY_SYSTEM_PROMPTS[dimension]:
+            # Preserve the authority and layout of user-edited instructions.
+            return [
+                {"role": "system", "content": system, "_cache_stable": True},
+                {"role": "user", "content": cls._format_analysis_user(template, context)},
+            ]
+        shared = context.get("shared_evidence") or cls._format_analysis_user(
+            CONSISTENCY_COMMON_USER, context
+        )
+        rubric = system.removeprefix(CONSISTENCY_REVIEW_RULES).strip()
+        extra = template.removeprefix(CONSISTENCY_COMMON_USER).strip().format(**context)
+        return [
+            {
+                "role": "system",
+                "content": CONSISTENCY_REVIEW_RULES + "\n\n"
+                "共用资料只供核对。以最后一条消息指定的维度、字段和示例为准，"
+                "仅审查该维度。示例后的补充资料同样只读。",
+                "_cache_stable": True,
+            },
+            {"role": "user", "content": shared, "_cache_stable": True},
+            {"role": "user", "content": rubric + "\n\n" + extra},
+        ]
+
+    @staticmethod
+    def _format_analysis_user(user_template: str, context: dict) -> str:
+        user = user_template.format(**context)
+        record = context.get("analysis_context")
+        if record is not None:
+            generation = record.get("generation_context")
+            selected_ids = {item["id"] for item in record.get("reference_chapters", [])}
+            unavailable_ids = {
+                item["id"] for item in record.get("unavailable_generation_chapters", [])
+            }
+            lines = [
+                "## 生成参考记录（仅说明来源，不作为正文证据）",
+                "本次正文参考范围以实际提供的摘录为准；历史标题不能用于还原生成时的原文。",
+            ]
+            if generation is None:
+                lines.append("暂无生成参考记录，无法追溯历史选择。")
+            elif not generation.get("prerequisite_chapters"):
+                lines.append("最近一次生成未选择额外前置章节。")
+            else:
+                for item in generation["prerequisite_chapters"]:
+                    title = " / ".join(filter(None, [item.get("volume_title"), item["title"]]))
+                    status = (
+                        "已无法读取，只有历史名称记录" if item["id"] in unavailable_ids
+                        else "本次已选入，正文采用本次读取的版本" if item["id"] in selected_ids
+                        else "本次未选入，历史记录不提供正文证据"
+                    )
+                    lines.append(f"- {title}：{status}")
+            user += "\n\n" + "\n".join(lines)
+        if context.get("reference_context"):
+            user += "\n\n" + context["reference_context"]
+        return user
+
+    @staticmethod
+    def parse_dimension_result(response: str) -> dict:
         parsed = json.loads(response)
         if not isinstance(parsed, dict):
             raise ValueError("一致性分析结果必须是 JSON 对象")
@@ -458,15 +690,17 @@ class ConsistencyService:
         dimension: str,
     ) -> AsyncIterator[str]:
         canonical = self.normalize_dimensions([dimension])[0]
-        system, user_template = DIMENSION_PROMPTS[canonical]
-        user = user_template.format(**context)
+        system = build_consistency_system_prompt(
+            await system_prompt_service.get_effective_value(db, CONSISTENCY_ANALYSIS_SYSTEM_KEYS[canonical]),
+            canonical,
+        )
         temperature = await system_prompt_service.get_effective_float(
             db, CONSISTENCY_ANALYSIS_TEMPERATURE_KEY
         )
 
         async for chunk in llm_orchestrator.stream_chat(
             llm_config_id,
-            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            self._analysis_messages(context, canonical, system),
             temperature=temperature,
             **json_object_response_kwargs(),
         ):

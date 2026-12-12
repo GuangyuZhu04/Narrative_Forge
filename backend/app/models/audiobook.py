@@ -45,6 +45,7 @@ class AudiobookJob(UUIDMixin, TimestampMixin, Base):
     script_llm_config_id: Mapped[str | None] = mapped_column(
         ForeignKey("llm_configs.id", ondelete="SET NULL")
     )
+    script_thinking_depth: Mapped[str | None] = mapped_column(String(32))
     scope_type: Mapped[str] = mapped_column(String(20))
     scope_id: Mapped[str | None] = mapped_column(String(100))
     scope_title: Mapped[str] = mapped_column(String(300))

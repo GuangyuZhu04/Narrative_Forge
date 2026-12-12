@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
+import { StudyHeader } from '@/components/StudyHeader'
 import { llmConfigApi } from '@/services/api'
+import { thinkingLevelLabel } from '@/features/writing/thinkingDepth'
+import { ThinkingDepthEditor } from './ThinkingDepthEditor'
+import type { ThinkingSettings } from './thinkingSettings'
 import { Button } from '@/components/ui/Button'
+import { LLMUsagePanel } from '@/components/LLMUsagePanel'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Select } from '@/components/ui/Select'
@@ -28,15 +33,15 @@ const PROVIDER_PRESETS = {
   deepseek: {
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com',
-    models: ['deepseek-v4-flash', 'deepseek-v4-pro'],
+    models: ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash'],
     messageFormat:
-      'Responses API（v4-flash / v4-pro；可通过 Agent 开关或 default_params.api_mode 回退 Chat Completions）',
+      'Responses API（deepseek-flash 为最新版，兼容旧名 deepseek-v4-flash；可通过 Agent 开关或 default_params.api_mode 回退 Chat Completions）',
   },
   openai: {
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
-    models: ['gpt-5.6', 'gpt-5.5'],
-    messageFormat: 'Responses API: instructions + input[]',
+    models: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.5'],
+    messageFormat: 'Responses API（支持 GPT-6 系列；推理模式下温度不生效）',
   },
   anthropic: {
     label: 'Anthropic',
@@ -75,12 +80,15 @@ const getProviderPreset = (provider: string) =>
   PROVIDER_PRESETS[provider as ProviderKey] || PROVIDER_PRESETS.openai_compatible
 
 export const LLMConfigPanel: React.FC = () => {
-  const navigate = useNavigate()
+  const { state } = useLocation()
+  const workspacePath = typeof state?.fromWorkspace === 'string' && state.fromWorkspace.startsWith('/projects/') ? state.fromWorkspace : null
   const [configs, setConfigs] = useState<LLMConfig[]>([])
   const [activeId, setActiveId] = useState<string | null>(
     localStorage.getItem(ACTIVE_LLM_KEY)
   )
   const [showCreate, setShowCreate] = useState(false)
+  const [editingDepth, setEditingDepth] = useState<LLMConfig | null>(null)
+  const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<
     'llm' | 'prompts' | 'audiobook' | 'appearance'
@@ -89,7 +97,7 @@ export const LLMConfigPanel: React.FC = () => {
     provider: 'deepseek',
     api_key: '',
     base_url: 'https://api.deepseek.com',
-    model_name: 'deepseek-v4-flash',
+    model_name: 'deepseek-flash',
   })
   const selectedPreset = getProviderPreset(newConfig.provider)
   const modelDatalistId = 'llm-model-presets'
@@ -113,19 +121,27 @@ export const LLMConfigPanel: React.FC = () => {
     }
   }, [])
 
-  const handleCreate = async () => {
-    if (!newConfig.api_key.trim()) return
-    const created = (await llmConfigApi.create(newConfig)) as unknown as LLMConfig
-    setNewConfig({
-      provider: 'deepseek',
-      api_key: '',
-      base_url: 'https://api.deepseek.com',
-      model_name: 'deepseek-v4-flash',
-    })
-    setShowCreate(false)
-    await loadConfigs()
-    if (created.id) {
-      handleSetActive(created.id)
+  const handleSave = async (settings: ThinkingSettings) => {
+    setSaving(true)
+    try {
+      if (editingDepth) {
+        const updated = await llmConfigApi.update(editingDepth.id, settings) as unknown as LLMConfig
+        setConfigs(current => current.map(c => c.id === updated.id ? updated : c))
+        setEditingDepth(null)
+      } else {
+        const created = await llmConfigApi.create({ ...newConfig, ...settings }) as unknown as LLMConfig
+        setConfigs(current => [...current, created])
+        setNewConfig({
+          provider: 'deepseek',
+          api_key: '',
+          base_url: 'https://api.deepseek.com',
+          model_name: 'deepseek-flash',
+        })
+        setShowCreate(false)
+        if (created.id) handleSetActive(created.id)
+      }
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -167,26 +183,18 @@ export const LLMConfigPanel: React.FC = () => {
   }
 
   return (
-    <div className="app-wallpaper-root flex h-screen flex-col bg-gray-50">
-      <header className="app-wallpaper-surface flex items-center justify-between border-b bg-white px-6 py-4">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => navigate('/')}
-          >
-            <ArrowLeft className="mr-1 h-4 w-4" /> 返回
-          </Button>
-          <h1 className="text-xl font-bold text-gray-800">系统设置</h1>
-        </div>
+    <div className="study-settings app-wallpaper-root">
+      <StudyHeader />
+      <main className="study-width settings-main">
+        {workspacePath && <Link className="settings-return" to={workspacePath}><ArrowLeft size={15} />返回当前作品</Link>}
+        <div className="settings-heading">
+          <h1>系统设置</h1>
         {activeTab === 'llm' && (
           <Button onClick={() => setShowCreate(true)}>
             <Plus className="mr-2 h-4 w-4" /> 添加配置
           </Button>
         )}
-      </header>
-
-      <main className="flex-1 overflow-auto p-6">
+        </div>
         <div className="mb-5 flex flex-wrap gap-2">
           <Button
             variant={activeTab === 'llm' ? 'default' : 'outline'}
@@ -218,6 +226,7 @@ export const LLMConfigPanel: React.FC = () => {
           </Button>
         </div>
 
+        {activeTab === 'llm' && <LLMUsagePanel configs={configs} />}
         {activeTab === 'appearance' ? (
           <div className="space-y-5">
             <TypographySettings />
@@ -228,7 +237,7 @@ export const LLMConfigPanel: React.FC = () => {
         ) : activeTab === 'prompts' ? (
           <SystemPromptSettings />
         ) : configs.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
+          <div className="flex min-h-56 items-center justify-center">
             <div className="text-center">
               <Settings className="mx-auto mb-4 h-16 w-16 text-gray-300" />
               <p className="mb-4 text-gray-500">暂无 LLM 配置</p>
@@ -244,13 +253,13 @@ export const LLMConfigPanel: React.FC = () => {
               return (
                 <div
                   key={c.id}
-                  className={`flex items-center justify-between rounded-lg border bg-white p-4 shadow-sm transition-all ${
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-4 shadow-sm transition-all ${
                     isActive ? 'border-blue-300 ring-2 ring-blue-100' : ''
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <Settings className="h-5 w-5 text-gray-400" />
-                    <div>
+                  <div className="flex min-w-0 flex-wrap items-center gap-3">
+                    <Settings className="h-5 w-5 shrink-0 text-gray-400" />
+                    <div className="min-w-0 break-all">
                       <h3 className="font-semibold">{c.model_name}</h3>
                       <p className="text-sm text-gray-500">
                         {c.provider} · {c.base_url}
@@ -266,7 +275,18 @@ export const LLMConfigPanel: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="max-w-full"
+                      onClick={() => setEditingDepth(c)}
+                    >
+                      <SlidersHorizontal className="mr-1 h-3 w-3 shrink-0" />
+                      <span className="break-all">
+                        思考深度 · {c.thinking_depth ? thinkingLevelLabel(c.thinking_depth) : '自动'}
+                      </span>
+                    </Button>
                     {!isActive && (
                       <Button
                         variant="outline"
@@ -300,11 +320,30 @@ export const LLMConfigPanel: React.FC = () => {
       </main>
 
       <Modal
+        open={!!editingDepth}
+        onClose={() => { if (!saving) setEditingDepth(null) }}
+        title="设置思考深度"
+      >
+        {editingDepth && (
+          <div className="space-y-4">
+            <p className="break-all text-sm text-gray-600">
+              {editingDepth.provider} · {editingDepth.model_name}
+            </p>
+            <ThinkingDepthEditor
+              model={editingDepth}
+              onSave={handleSave}
+              onCancel={() => setEditingDepth(null)}
+              saving={saving}
+            />
+          </div>
+        )}
+      </Modal>
+      <Modal
         open={showCreate}
-        onClose={() => setShowCreate(false)}
+        onClose={() => { if (!saving) setShowCreate(false) }}
         title="添加 LLM 配置"
       >
-        <div className="space-y-4">
+        <fieldset disabled={saving} className="min-w-0 space-y-4">
           <Select
             label="服务商"
             value={newConfig.provider}
@@ -346,15 +385,15 @@ export const LLMConfigPanel: React.FC = () => {
               <option key={model} value={model} />
             ))}
           </datalist>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setShowCreate(false)}>
-              取消
-            </Button>
-            <Button onClick={handleCreate} disabled={!newConfig.api_key.trim()}>
-              创建
-            </Button>
-          </div>
-        </div>
+          <ThinkingDepthEditor
+            key={JSON.stringify([newConfig.provider, newConfig.model_name, newConfig.base_url])}
+            model={newConfig}
+            onSave={handleSave}
+            onCancel={() => setShowCreate(false)}
+            disabled={!newConfig.api_key.trim()}
+            saving={saving}
+          />
+        </fieldset>
       </Modal>
     </div>
   )

@@ -1,7 +1,37 @@
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from typing import AsyncIterator
+from urllib.parse import urlsplit
 
-from app.llm.contracts import LLMFinishStatus, LLMResult, LLMStreamEvent
+from app.llm.contracts import LLMFinishStatus, LLMResult, LLMStreamEvent, LLMUsage
+
+
+NATIVE_HOSTS = {
+    "openai": "api.openai.com",
+    "anthropic": "api.anthropic.com",
+    "google": "generativelanguage.googleapis.com",
+    "deepseek": "api.deepseek.com",
+}
+
+
+def native_endpoint(provider: str, base_url: str | None) -> bool:
+    """A custom endpoint may expose the same model IDs with different capabilities."""
+    try:
+        return provider in NATIVE_HOSTS and (
+            not base_url or urlsplit(base_url).hostname == NATIVE_HOSTS[provider]
+        )
+    except ValueError:
+        return False
+
+
+@contextmanager
+def usage_on_error(usage: LLMUsage):
+    """Keep upstream token counts when a response is truncated or rejected."""
+    try:
+        yield
+    except Exception as error:
+        error.llm_usage = usage
+        raise
 
 
 class LLMOutputTruncatedError(RuntimeError):

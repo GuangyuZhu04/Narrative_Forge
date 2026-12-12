@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.llm.json_mode import json_object_response_kwargs
+from app.llm.prompt_cache import stable_json, template_messages
 from app.models.outline import Outline, OutlineNode
 from app.schemas.outline import OutlineCreate, OutlineUpdate, OutlineNodeCreate, OutlineNodeUpdate
 from app.services.llm_orchestrator import llm_orchestrator
@@ -82,7 +83,7 @@ class OutlineService:
         ).scalars().all()
         node_map = {n.id: n for n in nodes}
         root_nodes = sorted(
-            [n for n in nodes if n.parent_id is None], key=lambda x: x.sort_order
+            [n for n in nodes if n.parent_id is None], key=lambda x: (x.sort_order, x.created_at, x.id)
         )
         tree = [self._build_tree(n, node_map) for n in root_nodes]
         return {"outline": outline, "tree": tree}
@@ -90,7 +91,7 @@ class OutlineService:
     def _build_tree(self, node: OutlineNode, node_map: dict) -> dict:
         children = sorted(
             [n for n in node_map.values() if n.parent_id == node.id],
-            key=lambda x: x.sort_order,
+            key=lambda x: (x.sort_order, x.created_at, x.id),
         )
         return {
             "id": node.id,
@@ -154,7 +155,7 @@ class OutlineService:
         self, db: AsyncSession, llm_config_id: str, project_id: str, params: dict
     ) -> Outline:
         messages = [
-            {"role": "system", "content": OUTLINE_GENERATE_SYSTEM},
+            {"role": "system", "content": OUTLINE_GENERATE_SYSTEM, "_cache_stable": True},
             {
                 "role": "user",
                 "content": OUTLINE_GENERATE_USER.format(
@@ -250,27 +251,23 @@ class OutlineService:
         children_data = []
         for batch_start in range(0, count, OUTLINE_EXPAND_BATCH_SIZE):
             batch_count = min(OUTLINE_EXPAND_BATCH_SIZE, count - batch_start)
-            messages = [
-                {"role": "system", "content": system_prompt},
+            messages = template_messages(
+                system_prompt,
+                OUTLINE_EXPAND_USER,
                 {
-                    "role": "user",
-                    "content": OUTLINE_EXPAND_USER.format(
-                        parent_type=node.node_type,
-                        parent_title=node.title,
-                        parent_summary=node.summary or "",
-                        siblings_info=self._build_expand_siblings_info(
-                            params.get("siblings_info", "无"), children_data
-                        ),
-                        expand_request=self._build_expand_request(
-                            params.get("request", "请自然扩展"),
-                            count,
-                            batch_start,
-                            batch_count,
-                        ),
-                        count=batch_count,
+                    "parent_type": node.node_type,
+                    "parent_title": node.title,
+                    "parent_summary": node.summary or "",
+                    "siblings_info": self._build_expand_siblings_info(
+                        params.get("siblings_info", "无"), children_data
                     ),
+                    "expand_request": self._build_expand_request(
+                        params.get("request", "请自然扩展"), count, batch_start, batch_count,
+                    ),
+                    "count": batch_count,
                 },
-            ]
+                split_before="【本批扩展】",
+            )
             response = await llm_orchestrator.chat(
                 llm_config_id,
                 messages,
@@ -356,6 +353,15 @@ class OutlineService:
             count = 3
         return max(1, min(count, 100))
 
+    @staticmethod
+    def _outline_json(tree_data: dict) -> str:
+        # Serializing an ORM instance with default=str would include a changing
+        # object address and omit the outline title and description.
+        outline = tree_data["outline"]
+        return stable_json({
+            "title": outline.title, "description": outline.description, "tree": tree_data["tree"],
+        })
+
     async def optimize_outline(
         self,
         db: AsyncSession,
@@ -377,17 +383,12 @@ class OutlineService:
         optimize_direction = (
             direction or prompt_values[OUTLINE_OPTIMIZE_DEFAULT_DIRECTION_KEY]
         )
-        messages = [
-            {"role": "system", "content": prompt_values[OUTLINE_OPTIMIZE_SYSTEM_KEY]},
-            {
-                "role": "user",
-                "content": (
-                    "请分析并优化以下大纲：\n\n"
-                    f"{json.dumps(tree_data, ensure_ascii=False, indent=2, default=str)}"
-                    f"\n\n优化方向：{optimize_direction}"
-                ),
-            },
-        ]
+        messages = template_messages(
+            prompt_values[OUTLINE_OPTIMIZE_SYSTEM_KEY],
+            "【当前大纲】\n{outline_json}\n\n【本次优化方向】\n{direction}",
+            {"outline_json": self._outline_json(tree_data), "direction": optimize_direction},
+            split_before="【本次优化方向】",
+        )
         response = await llm_orchestrator.chat(
             llm_config_id,
             messages,
@@ -408,33 +409,21 @@ class OutlineService:
         if not tree_data:
             return None
 
-        outline = tree_data["outline"]
-        outline_context = {
-            "title": outline.title,
-            "description": outline.description,
-            "tree": tree_data["tree"],
-        }
         volume_count = self._parse_expand_count(params.get("volume_count", 3))
         chapters_per_volume = self._parse_expand_count(
             params.get("chapters_per_volume", 10)
         )
-        messages = [
-            {"role": "system", "content": OUTLINE_STRUCTURE_SYSTEM},
+        messages = template_messages(
+            OUTLINE_STRUCTURE_SYSTEM,
+            OUTLINE_STRUCTURE_USER,
             {
-                "role": "user",
-                "content": OUTLINE_STRUCTURE_USER.format(
-                    outline_json=json.dumps(
-                        outline_context,
-                        ensure_ascii=False,
-                        indent=2,
-                        default=str,
-                    ),
-                    volume_count=volume_count,
-                    chapters_per_volume=chapters_per_volume,
-                    requirements=params.get("requirements") or "无",
-                ),
+                "outline_json": self._outline_json(tree_data),
+                "volume_count": volume_count,
+                "chapters_per_volume": chapters_per_volume,
+                "requirements": params.get("requirements") or "无",
             },
-        ]
+            split_before="【分卷分章要求】",
+        )
         temperature = await system_prompt_service.get_effective_float(
             db, OUTLINE_GENERATE_TEMPERATURE_KEY
         )

@@ -13,13 +13,15 @@ interface OutlineState {
   generateOutline: (
     projectId: string,
     llmConfigId: string,
-    params: Record<string, string>
+    params: Record<string, string>,
+    thinkingDepth?: string
   ) => Promise<Outline>
   expandNode: (
     projectId: string,
     llmConfigId: string,
     nodeId: string,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    thinkingDepth?: string
   ) => Promise<OutlineNode[]>
   addNode: (
     projectId: string,
@@ -97,13 +99,14 @@ export const useOutlineStore = create<OutlineState>((set, get) => ({
     })
   },
 
-  generateOutline: async (projectId, llmConfigId, params) => {
+  generateOutline: async (projectId, llmConfigId, params, thinkingDepth) => {
     set({ generating: true })
     try {
       const outline = (await outlineApi.generate(
         projectId,
         llmConfigId,
-        params
+        params,
+        thinkingDepth
       )) as unknown as Outline
       if (get().projectId === projectId && outline.project_id === projectId) {
         set((s) => ({
@@ -117,12 +120,13 @@ export const useOutlineStore = create<OutlineState>((set, get) => ({
     }
   },
 
-  expandNode: async (projectId, llmConfigId, nodeId, params) => {
+  expandNode: async (projectId, llmConfigId, nodeId, params, thinkingDepth) => {
     const result = (await outlineApi.expandNode(
       projectId,
       llmConfigId,
       nodeId,
-      params
+      params,
+      thinkingDepth
     )) as unknown as { data: OutlineNode[] }
     return result.data || []
   },

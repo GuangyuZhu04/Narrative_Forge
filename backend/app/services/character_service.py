@@ -198,7 +198,7 @@ class CharacterService:
         description: str,
     ) -> Character:
         messages = [
-            {"role": "system", "content": CHARACTER_GENERATE_SYSTEM},
+            {"role": "system", "content": CHARACTER_GENERATE_SYSTEM, "_cache_stable": True},
             {
                 "role": "user",
                 "content": CHARACTER_GENERATE_USER.format(
@@ -245,7 +245,7 @@ class CharacterService:
             db, CHARACTER_IMPORT_SYSTEM_KEY
         )
         messages = [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": system_prompt, "_cache_stable": True},
             {
                 "role": "user",
                 "content": CHARACTER_IMPORT_USER.format(

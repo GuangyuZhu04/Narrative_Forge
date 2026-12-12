@@ -1,6 +1,25 @@
 # LLM Provider 适配说明
 
-> 更新于 2026-08-13。模型和服务端能力会持续变化；模型名允许在配置页手动填写，但 API 表面与结构化输出能力由后端适配器明确控制。
+> 更新于 2026-10-31。模型和服务端能力会持续变化；模型名允许在配置页手动填写，但 API 表面与结构化输出能力由后端适配器明确控制。
+
+## 按 API 选择思考深度
+
+在「模型配置」中为每个配置设置默认思考深度。创作页面选择的档位优先于配置默认值。选择「自动」且没有配置默认值时，沿用原有任务策略，包括已知 DeepSeek 模型的正文高强度推理和部分规划步骤的低强度提示。关闭思考需要选择接口支持的关闭档位。
+
+1. 官方地址和已识别的模型使用内置选项。模型名相同的第三方网关可能支持不同档位，需按实际接口配置。
+2. 保存配置后，点「从 API 读取档位」查询该模型的元数据。系统先访问 `/models/{model}`，必要时查询 `/models` 并按模型 ID 匹配。只读取明确列出的选项，支持 `reasoning_efforts`、`thinking_levels`、`capabilities.reasoning.efforts` 等字段和 [Claude 模型能力表](https://platform.claude.com/docs/en/api/models/retrieve)。查询不会发起文本生成。检查后点「保存」覆盖内置列表。
+3. 若接口只声明是否支持推理，或不公开档位，可点「手动填写档位」，用逗号分隔原始参数值。留空并保存会禁用选择。「恢复自动匹配」可恢复内置选项。读取失败不会清空已保存的设置。
+4. 「测试连接」会发起一次模型请求。已选择的默认档位也会参与测试。较高档位可能增加推理用量、延迟和截断风险。
+
+| 接口 | 发送方式 |
+| --- | --- |
+| [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/) | Responses 使用 `reasoning.effort`。Chat 使用 `thinking.type`，开启时同时指定 `reasoning_effort`。 |
+| [OpenAI Responses](https://developers.openai.com/api/docs/models/) | `reasoning.effort`，按模型区分能否关闭以及最高档位。 |
+| OpenAI Compatible | 使用 Chat Completions 的 `reasoning_effort`，只列出用户或网关声明的档位。 |
+| [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/effort) | 自适应思考使用 `output_config.effort`。支持手动预算的模型可使用数字档位，预算应小于本次输出上限。 |
+| [Google Gemini](https://ai.google.dev/gemini-api/docs/thinking) | 在 `generationConfig.thinkingConfig` 内使用 `thinkingLevel`，数字档位使用 `thinkingBudget`。 |
+
+使用连续 token 预算的模型会显示若干常用预算值，可按该模型文档修改。选项仅控制语言模型，包括有声书文档解析与语音脚本生成。语音合成和系统语音识别不接收推理参数。
 
 ## Provider 与 API 表面
 
@@ -26,6 +45,35 @@ DeepSeek Responses 当前没有服务端会话状态。每一轮必须在 `input
 - `function_call`
 - `function_call_output`
 - `web_search_call`
+
+## OpenAI GPT-6 接入（2026-10-31）
+
+在「设置 → 添加配置」选择 `openai`，Base URL 填 `https://api.openai.com/v1`，填入 API Key 和账户可用的模型名，然后点击「测试连接」。新建 OpenAI 配置预设为 `gpt-6-astra`，同时提供 `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-luna`；也支持已有的 `gpt-6-sol` 和手动模型名。已保存配置不会自动改写，模型权限以实际账户为准。
+
+按[官方 GPT-6 迁移说明](https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra.md#migration-quickstart)，OpenAI 服务商始终使用 `/responses`。兼容代理如支持 Responses，也可选择 `openai` 并填写代理的 Base URL；`openai_compatible` 仍用于仅支持 Chat Completions 的服务。
+
+- 支持 `reasoning.effort` 和旧别名 `reasoning_effort`。每次调用的设置优先于保存的默认值；同一层同时提供时，以原生 `reasoning.effort` 为准。
+- GPT-6 的 `minimal` 自动映射为 `low`。Astra、6.1 Sol 的 `none` 也映射为 `low`；6.1 Terra、6 Sol、Luna 保留 `none`。
+- 开启推理或未显式关闭推理时，自动移除 `temperature`、`top_p`、`top_logprobs` 和输出 logprobs 的 include 项。小说风格仍可通过提示词控制；支持 `none` 的模型关闭推理后可使用温度参数。
+- `max_tokens`、`max_completion_tokens`、`max_output_tokens` 统一为 `max_output_tokens`。调用时任一别名覆盖配置中的预算，预算包含推理和正文 token。GPT-6 连接测试使用 `low` 推理和 4096 token 上限，避免原来的 64 token 过早截断。
+- 保留 `prompt_cache_key`，透传 `prompt_cache_options`；GPT-6 配置中的旧 `prompt_cache_retention` 转为 `prompt_cache_options.ttl: "30m"`，显式缓存选项优先。
+- JSON 分析继续使用 `text.format`。支持 `previous_response_id` 或 `conversation`（两者不能同时使用），也可重放本地保存的语义历史。
+- 函数工具保留 `async` 字段，Chat 格式的函数选择转换为 Responses 格式；流式参数增量通过 `item_id` 关联正确的 `call_id` 和函数名。
+- 拒绝生成、截断、上游失败和缺少终态的断流均作为错误处理，不把空回复或半章内容当作成功结果。
+
+高级参数可通过 LLM 配置 API 的 `default_params` 设置，例如：
+
+```json
+{
+  "reasoning": {"effort": "medium"},
+  "max_output_tokens": 16384,
+  "text": {"verbosity": "medium"},
+  "prompt_cache_key": "novel-project-123",
+  "prompt_cache_options": {"ttl": "30m"}
+}
+```
+
+源码适配同步覆盖 Web 后端、桌面发行目录和 Android 本地运行时。自动回归使用模拟 HTTP/SSE，覆盖生成、结构化输出、工具历史、参数覆盖、连接探测及失败终态；没有执行真实计费请求，也没有重新打包现有安装包。
 
 ## 统一返回契约
 

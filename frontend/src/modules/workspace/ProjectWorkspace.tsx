@@ -1,41 +1,13 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
-import { useNavigate, useLocation, useParams, useOutlet } from 'react-router-dom'
+import { useWorkspaceModels } from '@/features/writing/useThinkingDepth'
+import React, { Suspense, useState, useEffect, useLayoutEffect, useRef } from 'react'
+import { Link, useLocation, useParams, useOutlet } from 'react-router-dom'
+import { StudyHeader } from '@/components/StudyHeader'
 import { useProjectStore } from '@/stores/projectStore'
 import { RenameProjectModal } from '@/modules/project/RenameProjectModal'
-import {
-  FileText,
-  Users,
-  Shield,
-  Download,
-  Menu,
-  X,
-  ArrowLeft,
-  Settings,
-  PenLine,
-  MessageSquare,
-  MapPinned,
-  Pencil,
-  Headphones,
-  Sparkles,
-  FilePenLine,
-  Bot,
-  ClipboardList,
-} from 'lucide-react'
-
-const workspaceNavItems = [
-  { path: 'agent-chat', label: '对话创作', icon: Bot },
-  { path: 'agent', label: 'Agent 生成', icon: Sparkles },
-  { path: 'agent-continue', label: 'Agent 续写改编', icon: FilePenLine },
-  { path: 'outline', label: '大纲', icon: FileText },
-  { path: 'chapter-plans', label: '章节规划', icon: ClipboardList },
-  { path: 'characters', label: '人物', icon: Users },
-  { path: 'scenes', label: '场景', icon: MapPinned },
-  { path: 'novel', label: '小说内容', icon: PenLine },
-  { path: 'discussion', label: '小说讨论', icon: MessageSquare },
-  { path: 'consistency', label: '一致性', icon: Shield },
-  { path: 'audiobook', label: '有声书', icon: Headphones },
-  { path: 'export', label: '导出', icon: Download },
-]
+import { BookOpen, ChevronRight, Menu, PanelLeftClose, PanelLeftOpen, Pencil, X } from 'lucide-react'
+import { rememberWorkspaceSection, workspaceNavGroups } from './workspaceNavigation'
+import { projectApi } from '@/services/api'
+import type { Project } from '@/types'
 
 const getWorkspaceSection = (pathname: string, projectId?: string) => {
   if (!projectId) return ''
@@ -46,151 +18,107 @@ const getWorkspaceSection = (pathname: string, projectId?: string) => {
   return relativePath.split('/')[0] || 'outline'
 }
 
-const getWorkspaceCacheKey = (pathname: string, projectId?: string) => {
-  if (!projectId) return pathname
-  const section = getWorkspaceSection(pathname, projectId)
-  if (section === 'chapters') {
-    return `${projectId}:${pathname}`
-  }
-  return `${projectId}:${section}`
-}
-
 export const ProjectWorkspace: React.FC = () => {
   const { projectId } = useParams<{ projectId: string }>()
-  const navigate = useNavigate()
+  return <WorkspaceSession key={projectId} projectId={projectId} />
+}
+
+function WorkspaceSession({ projectId }: { projectId?: string }) {
   const location = useLocation()
+  useWorkspaceModels()
   const outlet = useOutlet()
-  const { currentProject, setCurrentProject, fetchProjects } = useProjectStore()
+  const { currentProject, setCurrentProject } = useProjectStore()
+  const [failedProject, setFailedProject] = useState('')
+  const [retry, setRetry] = useState(0)
   const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [mobileOpen, setMobileOpen] = useState(false)
   const [showRename, setShowRename] = useState(false)
   const mainRef = useRef<HTMLElement | null>(null)
-  const outletCacheRef = useRef<Map<string, React.ReactElement>>(new Map())
+  const [sections, setSections] = useState(() => new Map<string, React.ReactElement>())
   const scrollPositionsRef = useRef<Record<string, number>>({})
-  const lastProjectIdRef = useRef<string | undefined>(projectId)
-
-  if (lastProjectIdRef.current !== projectId) {
-    outletCacheRef.current.clear()
-    scrollPositionsRef.current = {}
-    lastProjectIdRef.current = projectId
-  }
 
   useEffect(() => {
-    if (projectId && (!currentProject || currentProject.id !== projectId)) {
-      fetchProjects().then(() => {
-        const project = useProjectStore
-          .getState()
-          .projects.find((p) => p.id === projectId)
-        if (project) setCurrentProject(project)
-      })
-    }
-  }, [projectId])
+    if (!projectId || currentProject?.id === projectId) return
+    let cancelled = false
+    void projectApi.get(projectId).then(result => {
+      if (!cancelled) setCurrentProject(result as unknown as Project)
+    }).catch(() => { if (!cancelled) setFailedProject(projectId) })
+    return () => { cancelled = true }
+  }, [projectId, currentProject?.id, setCurrentProject, retry])
 
   const currentSection = getWorkspaceSection(location.pathname, projectId)
-  const activeCacheKey = getWorkspaceCacheKey(location.pathname, projectId)
-
-  if (outlet && activeCacheKey && !outletCacheRef.current.has(activeCacheKey)) {
-    outletCacheRef.current.set(activeCacheKey, outlet)
+  // Fixed writing tools keep their drafts and ongoing Agent sessions. Each chapter owns
+  // an editor, document and listeners, so mount only the currently open chapter.
+  const isChapter = currentSection === 'chapters'
+  if (!isChapter && outlet && !sections.has(currentSection)) {
+    setSections(new Map(sections).set(currentSection, outlet))
   }
 
   useLayoutEffect(() => {
     const main = mainRef.current
-    if (!main || !activeCacheKey) return
-
-    main.scrollTop = scrollPositionsRef.current[activeCacheKey] || 0
+    if (!main) return
+    const positions = scrollPositionsRef.current
+    main.scrollTop = isChapter ? 0 : positions[currentSection] || 0
 
     return () => {
-      scrollPositionsRef.current[activeCacheKey] = main.scrollTop
+      if (!isChapter) positions[currentSection] = main.scrollTop
     }
-  }, [activeCacheKey])
+  }, [currentSection, isChapter, location.pathname])
+
+  const navPath = currentSection === 'chapters' ? 'novel' : currentSection
+  const group = workspaceNavGroups.find(g => g.items.some(item => item.path === navPath))
+  const currentLabel = currentSection === 'chapters' ? '章节编辑' : group?.items.find(item => item.path === navPath)?.label
+  const project = currentProject?.id === projectId ? currentProject : null
+  useEffect(() => {
+    if (project && group) rememberWorkspaceSection(project.id, navPath)
+  }, [project, group, navPath])
 
   return (
-    <div className="app-wallpaper-root flex h-screen bg-gray-50">
-      <aside
-        className={`app-wallpaper-surface flex flex-col border-r bg-white transition-width ${
-          sidebarOpen ? 'w-56' : 'w-14'
-        }`}
-      >
-        <div className="flex items-center justify-between border-b p-3">
-          {sidebarOpen && (
-            <span className="text-sm font-bold text-gray-700">NWA</span>
-          )}
-          <button
-            onClick={() => setSidebarOpen(!sidebarOpen)}
-            className="text-gray-400 hover:text-gray-600"
-          >
-            {sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-          </button>
+    <div className="study-workspace app-wallpaper-root">
+      <StudyHeader />
+      <div className="workspace-frame" data-compact={!sidebarOpen} data-menu-open={mobileOpen}>
+        <div className="workspace-location">
+          <button className="mobile-menu-toggle" aria-label="作品目录" aria-controls="workspace-nav" aria-expanded={mobileOpen}
+            onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X size={19} /> : <Menu size={19} />}</button>
+          <span className="workspace-project" title={project?.name}><BookOpen size={16} /><b>{project?.name || '写作项目'}</b></span>
+          {project && <button className="rename-project" title="修改项目名称" aria-label="修改项目名称" onClick={() => setShowRename(true)}><Pencil size={14} /></button>}
+          <ChevronRight size={14} /><span>{group?.title}</span><ChevronRight size={14} /><strong>{currentLabel}</strong>
         </div>
-
-        {sidebarOpen && currentProject && (
-          <div className="border-b p-3">
-            <button
-              onClick={() => navigate('/')}
-              className="mb-1 flex items-center gap-1 text-xs text-gray-400 hover:text-gray-600"
-            >
-              <ArrowLeft className="h-3 w-3" /> 返回项目列表
+        <aside className="workspace-aside" id="workspace-nav" aria-label="作品目录">
+          <div className="workspace-nav-heading"><span>作品目录</span>
+            <button aria-expanded={sidebarOpen} title={sidebarOpen ? '收起目录' : '展开目录'} aria-label={sidebarOpen ? '收起目录' : '展开目录'} onClick={() => setSidebarOpen(!sidebarOpen)}>
+              {sidebarOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
             </button>
-            <div className="flex items-center gap-1">
-              <p className="min-w-0 flex-1 truncate text-sm font-medium text-blue-600">
-                {currentProject.name}
-              </p>
-              <button
-                type="button"
-                title="修改项目名称"
-                aria-label="修改项目名称"
-                onClick={() => setShowRename(true)}
-                className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-gray-400 hover:bg-gray-100 hover:text-gray-600"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </button>
+          </div>
+          <nav className="workspace-links" aria-label="作品工具">
+            {workspaceNavGroups.map(({ title, items }) => (
+              <section key={title} aria-label={title}>
+                <h2>{title}</h2>
+                {items.map(({ path, label, icon: Icon }) => (
+                  <Link key={path} to={path} title={label} aria-label={label} aria-current={navPath === path ? 'page' : undefined}
+                    onClick={() => setMobileOpen(false)}>
+                    <Icon size={17} /><span>{label}</span>
+                  </Link>
+                ))}
+              </section>
+            ))}
+          </nav>
+        </aside>
+        <main ref={mainRef} className="workspace-main" aria-label={currentLabel}>
+          {!project && failedProject === projectId && <div className="shelf-error" role="alert">无法载入作品信息。
+            <button onClick={() => { setFailedProject(''); setRetry(retry + 1) }}>重试</button>
+          </div>}
+          {Array.from(sections, ([section, element]) => (
+            <div key={section} className={section === currentSection ? 'h-full' : 'hidden'}>
+              <Suspense fallback={<p role="status">正在打开页面…</p>}>{element}</Suspense>
             </div>
-          </div>
-        )}
-
-        <nav className="flex-1 space-y-1 p-2">
-          {workspaceNavItems.map((item) => {
-            const Icon = item.icon
-            const active = currentSection === item.path
-            return (
-              <button
-                key={item.path}
-                onClick={() => navigate(item.path)}
-                className={`flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm transition-colors ${
-                  active
-                    ? 'bg-blue-50 text-blue-600'
-                    : 'text-gray-600 hover:bg-gray-50'
-                }`}
-              >
-                <Icon className="h-4 w-4 flex-shrink-0" />
-                {sidebarOpen && <span>{item.label}</span>}
-              </button>
-            )
-          })}
-        </nav>
-        <div className="border-t p-2">
-          <button
-            onClick={() => navigate('/settings')}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700"
-          >
-            <Settings className="h-4 w-4 flex-shrink-0" />
-            {sidebarOpen && <span>系统设置</span>}
-          </button>
-        </div>
-      </aside>
-
-      <main ref={mainRef} className="flex-1 overflow-auto">
-        {Array.from(outletCacheRef.current.entries()).map(([key, element]) => (
-          <div
-            key={key}
-            className={key === activeCacheKey ? 'h-full' : 'hidden'}
-          >
-            {element}
-          </div>
-        ))}
-      </main>
+          ))}
+          {isChapter && <div className="h-full"><Suspense fallback={<p role="status">正在打开章节…</p>}>{outlet}</Suspense></div>}
+        </main>
+      </div>
       <RenameProjectModal
         open={showRename}
-        project={currentProject}
+        project={project}
         onClose={() => setShowRename(false)}
       />
     </div>

@@ -1374,7 +1374,7 @@ POST /api/v1/projects/{project_id}/export
 
 | 字段 | 类型 | 必填 | 描述 |
 |------|------|------|------|
-| format | string | 是 | 导出格式：txt / markdown / docx |
+| format | string | 是 | 支持 txt、markdown、docx、nwa |
 | options | object | 否 | 导出选项 |
 
 > `project_id` 从路径参数自动获取，无需在请求体中传递。
@@ -1387,6 +1387,7 @@ POST /api/v1/projects/{project_id}/export
 | include_characters | boolean | 是否包含人物档案，默认 false |
 | include_metadata | boolean | 是否包含元数据，默认 true |
 | chapter_range | object | 导出章节范围 { start: int, end: int } |
+| client_state | object | NWA 可附带当前设备的项目阅读记录、草稿及上次打开的位置 |
 
 **请求示例**：
 
@@ -1408,6 +1409,7 @@ POST /api/v1/projects/{project_id}/export
 | txt | text/plain; charset=utf-8 | .txt |
 | markdown | text/markdown; charset=utf-8 | .md |
 | docx | application/vnd.openxmlformats-officedocument.wordprocessingml.document | .docx |
+| nwa | application/octet-stream | .nwa |
 
 **响应头**：
 
@@ -1416,9 +1418,27 @@ Content-Disposition: attachment; filename="星际迷途.md"
 Content-Type: text/markdown; charset=utf-8
 ```
 
+### 7.2 恢复项目备份
+
+将导出的文件原样作为请求体上传。每次恢复会创建独立项目，并重建项目内的记录和文件引用。
+
+```bash
+curl -X POST 'http://localhost:8000/api/v1/projects/import?filename=backup.nwa' \
+  -H 'Content-Type: application/octet-stream' --data-binary @backup.nwa
+```
+
+可选查询参数 `project_name` 用于设置新名称。成功时返回 HTTP 201，响应包含 `project`、`format`、`chapter_count`、`total_word_count`、`warnings`，以及按新 ID 还原的 `client_state`。大文件使用原始文件体上传，项目包和解压后内容上限均为 8 GiB。导入界面使用此方式。
+
 ---
 
 ## 8. LLM 配置接口
+
+### 思考深度
+
+- 新建、更新配置支持 `thinking_depth`（默认档位，字符串或 `null`）和 `thinking_levels`（API 支持的档位数组）。更新时省略字段保留原设置。`thinking_levels: null` 恢复内置匹配，`[]` 表示不可调。修改服务商、模型或 Base URL 会清除原接口的选择。列表及详情返回实际可选档位和默认值。
+- `POST /api/v1/llm-configs/thinking-levels` 接收 `provider`、`base_url` 和 `model_name`，本地预览内置选项。`GET /api/v1/llm-configs/{config_id}/thinking-levels` 使用已保存的密钥读取上游模型元数据。两者均返回 `{"levels": [...]}`，不会写入配置。后者无法确定档位时返回 400。
+- 各语言模型请求可通过 HTTP 请求头 `X-Thinking-Depth` 指定临时档位。值必须在当前配置的可选列表中。每个值允许 1 至 32 个英文字母、数字、下划线或短横线，最多 32 档。省略请求头沿用模型配置。临时选择覆盖当前请求的全部子步骤和重试，包括流式响应。有声书后台任务会保存临时选择。Agent 规划与确认执行各自使用一次请求。
+- 例如兼容接口提供 `fast`、`deep` 两档时，可提交 `{"thinking_levels":["fast","deep"],"thinking_depth":"fast"}`。发起正文写作时带上 `X-Thinking-Depth: deep` 即可临时切换。
 
 > LLM 配置为全局资源，不绑定特定项目，路径独立于项目。
 

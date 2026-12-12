@@ -1,12 +1,12 @@
-import os
 from contextlib import asynccontextmanager
-from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.exceptions import AppException
@@ -26,10 +26,23 @@ from app.api.v1 import (
 )
 from app.db.session import engine
 from app.models.base import Base
+from app.llm.thinking import LEVEL, request_depth
 from app.services.audiobook_service import audiobook_service
 
 
 async def ensure_runtime_schema(conn):
+    chapter_result = await conn.execute(text("PRAGMA table_info(chapters)"))
+    chapter_columns = {row[1] for row in chapter_result.fetchall()}
+    if "highlights" not in chapter_columns:
+        await conn.execute(text("ALTER TABLE chapters ADD COLUMN highlights JSON NOT NULL DEFAULT '[]'"))
+    if "generation_context" not in chapter_columns:
+        await conn.execute(text("ALTER TABLE chapters ADD COLUMN generation_context JSON"))
+
+    analysis_result = await conn.execute(text("PRAGMA table_info(analysis_reports)"))
+    analysis_columns = {row[1] for row in analysis_result.fetchall()}
+    if analysis_columns and "analysis_context" not in analysis_columns:
+        await conn.execute(text("ALTER TABLE analysis_reports ADD COLUMN analysis_context JSON"))
+
     character_result = await conn.execute(text("PRAGMA table_info(characters)"))
     character_columns = {row[1] for row in character_result.fetchall()}
     if "biography" not in character_columns:
@@ -78,6 +91,10 @@ async def ensure_runtime_schema(conn):
         await conn.execute(
             text("ALTER TABLE audiobook_jobs ADD COLUMN script_llm_config_id VARCHAR(100)")
         )
+    if audiobook_job_columns and "script_thinking_depth" not in audiobook_job_columns:
+        await conn.execute(
+            text("ALTER TABLE audiobook_jobs ADD COLUMN script_thinking_depth VARCHAR(32)")
+        )
     if audiobook_job_columns and "speech_scripts" not in audiobook_job_columns:
         await conn.execute(
             text("ALTER TABLE audiobook_jobs ADD COLUMN speech_scripts JSON DEFAULT '{}'")
@@ -90,14 +107,42 @@ async def ensure_runtime_schema(conn):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        await ensure_runtime_schema(conn)
-    await audiobook_service.resume_pending_jobs()
-    yield
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await ensure_runtime_schema(conn)
+        await audiobook_service.resume_pending_jobs()
+        yield
+    finally:
+        try:
+            await audiobook_service.shutdown()
+        finally:
+            await engine.dispose()
+
+
+class ThinkingDepthMiddleware:
+    """Keep the override alive until the last SSE event, including nested Agent calls."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        depth = Headers(scope=scope).get("X-Thinking-Depth")
+        if depth is not None and not LEVEL.fullmatch(depth):
+            return await JSONResponse({"detail": "思考深度格式无效"}, status_code=400)(
+                scope, receive, send
+            )
+        token = request_depth.set(depth)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            request_depth.reset(token)
 
 
 app = FastAPI(title="Novel Writing Agent API", version="0.1.0", lifespan=lifespan)
+app.add_middleware(ThinkingDepthMiddleware)
 app.mount("/uploads", StaticFiles(directory="data/uploads", check_dir=False), name="uploads")
 
 app.add_middleware(
@@ -136,33 +181,3 @@ async def app_exception_handler(request: Request, exc: AppException):
         status_code=exc.status_code,
         content={"detail": exc.detail, "error_code": exc.error_code},
     )
-
-
-def mount_bundled_frontend() -> None:
-    configured_dir = os.environ.get("NARRATIVE_FORGE_FRONTEND_DIST")
-    if not configured_dir:
-        return
-
-    frontend_dir = Path(configured_dir).resolve()
-    index_file = frontend_dir / "index.html"
-    if not index_file.is_file():
-        return
-
-    assets_dir = frontend_dir / "assets"
-    if assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets_dir), name="frontend-assets")
-
-    @app.get("/{full_path:path}", include_in_schema=False)
-    async def serve_frontend(full_path: str):
-        requested_file = (frontend_dir / full_path).resolve()
-        try:
-            requested_file.relative_to(frontend_dir)
-        except ValueError as exc:
-            raise HTTPException(status_code=404) from exc
-
-        if full_path and requested_file.is_file():
-            return FileResponse(requested_file)
-        return FileResponse(index_file)
-
-
-mount_bundled_frontend()

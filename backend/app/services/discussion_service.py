@@ -1,9 +1,11 @@
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.llm.prompts.discussion import DEFAULT_DISCUSSION_SYSTEM_PROMPT
 from app.models.discussion import NovelDiscussionMessage, NovelDiscussionSession
 from app.schemas.discussion import (
     DiscussionSendRequest,
@@ -15,10 +17,6 @@ from app.services.system_prompt_service import (
     DISCUSSION_TEMPERATURE_KEY,
     system_prompt_service,
 )
-
-DEFAULT_DISCUSSION_SYSTEM_PROMPT = """你是一位专业长篇小说创作顾问，能够适配现实、都市、悬疑、推理、科幻、奇幻、玄幻、武侠、历史、言情、女性向、轻小说、文学向和类型融合等题材。
-你需要和作者进行多轮讨论，帮助作者梳理故事设定、人物欲望与误信念、关系张力、情节推进、章节安排、冲突升级、信息揭示、世界观边界和伏笔回收。
-回答应当具体、可落地，尽量给出可直接导入小说项目的内容；不要把所有创意都套成同一种升级流模板。"""
 
 DISCUSSION_MAX_TOKENS = 32768
 
@@ -85,6 +83,8 @@ class DiscussionService:
         for key, value in update_data.items():
             if key == "title" and isinstance(value, str):
                 value = value.strip() or session.title
+            if key == "system_prompt" and not (value or "").strip():
+                value = DEFAULT_DISCUSSION_SYSTEM_PROMPT
             setattr(session, key, value)
         await db.commit()
         await db.refresh(session)
@@ -137,7 +137,7 @@ class DiscussionService:
     ) -> tuple[
         NovelDiscussionSession,
         NovelDiscussionMessage,
-        list[dict[str, str]],
+        list[dict[str, Any]],
         int,
     ] | None:
         session = await self.get_session(db, session_id, with_messages=True)
@@ -192,11 +192,12 @@ class DiscussionService:
         self,
         session: NovelDiscussionSession,
         user_message: NovelDiscussionMessage,
-    ) -> list[dict[str, str]]:
+    ) -> list[dict[str, Any]]:
         messages = [
             {
                 "role": "system",
                 "content": session.system_prompt or DEFAULT_DISCUSSION_SYSTEM_PROMPT,
+                "_cache_stable": True,
             }
         ]
         existing_messages = sorted(session.messages, key=lambda item: item.sort_order)
@@ -204,6 +205,11 @@ class DiscussionService:
             if message.role in {"user", "assistant"}:
                 messages.append({"role": message.role, "content": message.content})
         messages.append({"role": "user", "content": user_message.content})
+        # This turn's input becomes history on the next call. Retain earlier
+        # boundaries for exact lookups as well as the new write boundary.
+        for item in messages:
+            if item["role"] == "user" and item["content"].strip():
+                item["_cache_stable"] = True
         return messages
 
 

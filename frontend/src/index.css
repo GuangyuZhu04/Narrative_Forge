@@ -1,6 +1,30 @@
 @import "tailwindcss";
+@import "./study.css";
 
 @plugin "@tailwindcss/typography";
+
+@theme {
+  --color-paper: #fffcf5;
+  --color-cinnabar: #963f30;
+  --color-cinnabar-dark: #783023;
+  --color-gray-50: #f7f5ef;
+  --color-gray-100: #efede5;
+  --color-gray-200: #e2ddcf;
+  --color-gray-300: #d0c7b8;
+  --color-gray-400: #887e70;
+  --color-gray-500: #736a5f;
+  --color-gray-600: #5f584f;
+  --color-gray-700: #484139;
+  --color-gray-800: #342e28;
+  --color-gray-900: #27231f;
+}
+
+@layer base {
+  *, ::before, ::after { border-color: var(--color-gray-200); }
+  button:not(:disabled), summary, select { cursor: pointer; }
+  :focus-visible { outline: 2px solid #a64a37; outline-offset: 2px; }
+  label:has(input[type="file"]:focus-visible) { outline: 2px solid #a64a37; }
+}
 
 body {
   margin: 0;
@@ -9,7 +33,8 @@ body {
     system-ui, -apple-system, 'Segoe UI', Roboto, 'Microsoft YaHei', sans-serif
   );
   font-size: var(--app-font-size, 16px);
-  background-color: #f9fafb;
+  color: #373229;
+  background-color: #f6f3eb;
   background-image: var(--app-wallpaper-image, none);
   background-position: center;
   background-repeat: no-repeat;

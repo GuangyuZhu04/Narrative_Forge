@@ -71,7 +71,7 @@ CORS_ORIGINS=["https://your-domain.com","https://www.your-domain.com"]
 **步骤**：
 
 1. 准备服务器（Ubuntu 22.04+ 推荐）
-2. 装 Python 3.11+ 和 Node 18+（构建前端用一次就行）
+2. 装 Python 3.11+ 和 Node.js 22.12+（用于构建前端）
 3. 拉代码
 4. 后端：
 

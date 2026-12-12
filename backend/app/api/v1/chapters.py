@@ -26,7 +26,7 @@ from app.schemas.chapter import (
     VersionResponse,
     VersionCompareResponse,
 )
-from app.core.exceptions import ChapterNotFoundException
+from app.core.exceptions import AppException, ChapterNotFoundException
 
 router = APIRouter()
 
@@ -53,7 +53,7 @@ async def get_chapter(
     project: Project = Depends(verify_project_access),
 ):
     chapter = await chapter_service.get_by_id(db, chapter_id)
-    if not chapter:
+    if not chapter or chapter.project_id != project_id:
         raise ChapterNotFoundException()
     return chapter
 
@@ -77,8 +77,11 @@ async def update_chapter(
     db: AsyncSession = Depends(get_db),
     project: Project = Depends(verify_project_access),
 ):
+    existing = await chapter_service.get_by_id(db, chapter_id)
+    if not existing or existing.project_id != project_id:
+        raise ChapterNotFoundException()
     chapter = await chapter_service.update(db, chapter_id, data)
-    if not chapter:
+    if not chapter or chapter.project_id != project_id:
         raise ChapterNotFoundException()
     return chapter
 
@@ -103,6 +106,9 @@ async def ai_assist(
     db: AsyncSession = Depends(get_db),
     project: Project = Depends(verify_project_access),
 ):
+    chapter = await chapter_service.get_by_id(db, chapter_id)
+    if not chapter or chapter.project_id != project_id:
+        raise ChapterNotFoundException()
     result = await chapter_service.ai_assist(
         db,
         data.llm_config_id,
@@ -110,6 +116,9 @@ async def ai_assist(
         data.action,
         data.selection,
         data.context,
+        document_content=data.document_content,
+        instructions=data.instructions,
+        include_story_context=data.include_story_context,
     )
     if not result:
         raise ChapterNotFoundException()
@@ -124,17 +133,42 @@ async def ai_stream(
     db: AsyncSession = Depends(get_db),
     project: Project = Depends(verify_project_access),
 ):
+    chapter = await chapter_service.get_by_id(db, chapter_id)
+    if not chapter or chapter.project_id != project_id:
+        raise ChapterNotFoundException()
+    # Resolve source content and validate the task before starting an HTTP 200
+    # stream, so invalid selections/empty summaries are ordinary HTTP errors.
+    task = await chapter_service.prepare_ai_assist(
+        db, chapter_id, data.action, data.selection, data.context,
+        document_content=data.document_content,
+        instructions=data.instructions,
+        include_story_context=data.include_story_context,
+    )
+    if task is None:
+        raise ChapterNotFoundException()
+
     async def event_generator():
-        async for chunk in chapter_service.ai_stream(
-            db,
-            data.llm_config_id,
-            chapter_id,
-            data.action,
-            data.selection,
-            data.context,
-        ):
-            yield f"event: chunk\ndata: {json.dumps({'content': chunk})}\n\n"
-        yield "event: done\ndata: {}\n\n"
+        try:
+            async for chunk in chapter_service.ai_stream(
+                db,
+                data.llm_config_id,
+                chapter_id,
+                data.action,
+                data.selection,
+                data.context,
+                prepared_task=task,
+            ):
+                yield f"event: chunk\ndata: {json.dumps({'content': chunk})}\n\n"
+        except AppException as exc:
+            yield f"event: error\ndata: {json.dumps({'error': exc.detail})}\n\n"
+            return
+        except LLMOutputTruncatedError:
+            yield f"event: error\ndata: {json.dumps({'error': 'AI 辅助达到输出上限，请缩小处理范围后重试'})}\n\n"
+            return
+        except Exception:
+            yield f"event: error\ndata: {json.dumps({'error': 'AI 辅助生成失败，请稍后重试'})}\n\n"
+            return
+        yield f"event: done\ndata: {json.dumps({'context_sources': task.context_sources})}\n\n"
 
     return StreamingResponse(
         event_generator(), media_type="text/event-stream"
@@ -156,6 +190,7 @@ async def novel_write(
         chapter_id,
         data.style_requirements,
         data.write_context,
+        prerequisite_chapter_ids=data.prerequisite_chapter_ids,
     )
     if not result:
         raise ChapterNotFoundException()
@@ -175,6 +210,7 @@ async def novel_write_context(
         project_id,
         chapter_id,
         data.style_requirements,
+        prerequisite_chapter_ids=data.prerequisite_chapter_ids,
     )
     if not result:
         raise ChapterNotFoundException()
@@ -195,6 +231,7 @@ async def summarize_novel_write_previous_context(
         project_id,
         chapter_id,
         data.style_requirements,
+        prerequisite_chapter_ids=data.prerequisite_chapter_ids,
     )
     if not result:
         raise ChapterNotFoundException()
@@ -322,7 +359,7 @@ async def novel_write_stream(
     project: Project = Depends(verify_project_access),
 ):
     chapter = await db.get(Chapter, chapter_id)
-    if not chapter:
+    if not chapter or chapter.project_id != project_id:
         raise ChapterNotFoundException()
 
     write_context = await chapter_service.build_novel_write_context(
@@ -331,6 +368,7 @@ async def novel_write_stream(
         chapter_id,
         data.style_requirements,
         data.write_context,
+        prerequisite_chapter_ids=data.prerequisite_chapter_ids,
     )
     prompt_values = await chapter_service.get_novel_write_prompt_values(db)
     messages = chapter_service.build_novel_write_messages(
@@ -398,6 +436,7 @@ async def novel_write_stream(
                 return
 
             chapter.content = full_content
+            chapter.generation_context = chapter_service.build_generation_record(write_context)
             cn_chars = len(re.findall(r"[\u4e00-\u9fff]", full_content))
             chapter.word_count = cn_chars
             await db.commit()

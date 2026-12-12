@@ -17,6 +17,7 @@ from app.main import app  # noqa: E402
 from app.models.base import Base  # noqa: E402
 from app.schemas.chapter import NovelWriteContextOverride  # noqa: E402
 from app.services.chapter_service import chapter_service  # noqa: E402
+from app.services.system_prompt_service import NOVEL_WRITE_USER_TEMPLATE_KEY  # noqa: E402
 
 
 @pytest_asyncio.fixture
@@ -399,10 +400,10 @@ async def test_novel_write_context_uses_outline_node_title(client):
     assert "师门灭门线索暂不暴露" not in context["character_definitions"]
 
     messages = chapter_service.build_novel_write_messages(context)
-    assert "【大纲信息】" in messages[1]["content"]
-    assert "【卷信息】" in messages[1]["content"]
-    assert "【章节标题】" in messages[1]["content"]
-    assert "大纲给出的章节标题" in messages[1]["content"]
+    assert "【大纲信息】" in "\n".join(message["content"] for message in messages[1:])
+    assert "【卷信息】" in "\n".join(message["content"] for message in messages[1:])
+    assert "【章节标题】" in "\n".join(message["content"] for message in messages[1:])
+    assert "大纲给出的章节标题" in "\n".join(message["content"] for message in messages[1:])
 
 
 @pytest.mark.anyio
@@ -423,9 +424,9 @@ async def test_novel_write_context_includes_previous_volume_context(client):
     assert "雨夜里，主角握着染湿的信纸" in context["previous_chapter_content"]
 
     messages = chapter_service.build_novel_write_messages(context)
-    assert "【前文背景】" in messages[1]["content"]
-    assert "【前一章内容】" in messages[1]["content"]
-    assert "雨夜里，主角握着染湿的信纸" in messages[1]["content"]
+    assert "【前文背景】" in "\n".join(message["content"] for message in messages[1:])
+    assert "【前一章内容】" in "\n".join(message["content"] for message in messages[1:])
+    assert "雨夜里，主角握着染湿的信纸" in "\n".join(message["content"] for message in messages[1:])
 
 
 @pytest.mark.anyio
@@ -489,7 +490,9 @@ async def test_novel_polish_uses_suggestions_and_saves_content(client, monkeypat
     assert captured["config_id"] == "test-config"
     assert captured["messages"][0]["content"] == NOVEL_POLISH_SYSTEM
     assert "原始章节正文" in captured["messages"][1]["content"]
-    assert "人物动机不够清晰" in captured["messages"][1]["content"]
+    assert captured["messages"][1]["_cache_stable"] is True
+    assert "人物动机不够清晰" not in captured["messages"][1]["content"]
+    assert "人物动机不够清晰" in captured["messages"][-1]["content"]
     assert captured["temperature"] == 1.2
     assert captured["max_tokens"] == chapters_api.NOVEL_WRITE_MAX_TOKENS
 
@@ -534,7 +537,7 @@ async def test_novel_polish_stream_saves_content(client, monkeypatch):
     assert calls[0]["kwargs"]["temperature"] == 1.2
     assert calls[0]["kwargs"]["max_tokens"] == chapters_api.NOVEL_WRITE_MAX_TOKENS
     assert "原始章节正文" in calls[0]["messages"][1]["content"]
-    assert "补足人物动机" in calls[0]["messages"][1]["content"]
+    assert "补足人物动机" in calls[0]["messages"][-1]["content"]
 
     saved_response = await client.get(
         f"/api/v1/projects/{project_id}/chapters/{chapter_id}"
@@ -582,7 +585,7 @@ def test_novel_write_context_overrides_are_used_in_prompt():
     )
     messages = chapter_service.build_novel_write_messages(updated)
 
-    prompt = messages[1]["content"]
+    prompt = "\n".join(message["content"] for message in messages[1:])
     assert "临时大纲信息" in prompt
     assert "临时卷信息" in prompt
     assert "临时标题" in prompt
@@ -595,3 +598,289 @@ def test_novel_write_context_overrides_are_used_in_prompt():
     assert "默认卷信息" not in prompt
     assert "默认摘要" not in prompt
     assert "默认前一章内容" not in prompt
+
+
+async def _create_prerequisite_chapters(client):
+    project = (await client.post('/api/v1/projects', json={'name': '跨卷前置章节'})).json()
+    base = f"/api/v1/projects/{project['id']}"
+    outline = (await client.post(f'{base}/outlines', json={'title': '主线'})).json()
+    chapters = {}
+    for volume_index, names in enumerate((('early', 'blank', 'clue'), ('previous', 'current', 'future'))):
+        volume = (await client.post(f'{base}/outlines/nodes', json={
+            'outline_id': outline['id'], 'node_type': 'VOLUME',
+            'title': f'第{volume_index + 1}卷', 'sort_order': volume_index,
+        })).json()
+        for index, name in enumerate(names):
+            node = (await client.post(f'{base}/outlines/nodes', json={
+                'outline_id': outline['id'], 'parent_id': volume['id'],
+                'node_type': 'CHAPTER', 'title': name, 'sort_order': index,
+            })).json()
+            chapter = (await client.post(f'{base}/chapters', json={
+                'outline_node_id': node['id'], 'title': name,
+                # Chapter order deliberately restarts in each volume.
+                'sort_order': index, 'content': '' if name == 'blank' else f'{name}的已写事实',
+            })).json()
+            chapters[name] = chapter
+    return base, chapters
+
+
+@pytest.mark.anyio
+async def test_prerequisite_candidates_follow_outline_order_across_volumes(client):
+    base, chapters = await _create_prerequisite_chapters(client)
+    endpoint = f"{base}/chapters/{chapters['current']['id']}/novel-write-context"
+    response = await client.post(endpoint, json={})
+    assert response.status_code == 200
+    context = response.json()
+    candidates = context['prerequisite_chapters']
+    assert [item['id'] for item in candidates] == [
+        chapters[name]['id'] for name in ('early', 'blank', 'clue', 'previous')
+    ]
+    assert [item['volume_title'] for item in candidates] == ['第1卷', '第1卷', '第1卷', '第2卷']
+    assert candidates[1]['has_content'] is False
+    assert context['prerequisite_chapter_ids'] == []
+    assert context['prerequisite_context'] == ''
+    assert context['previous_chapter_title'] == 'previous'
+
+    response = await client.post(endpoint, json={'prerequisite_chapter_ids': [
+        chapters['clue']['id'], chapters['early']['id'], chapters['early']['id'],
+    ]})
+    assert response.status_code == 200
+    context = response.json()
+    assert context['prerequisite_chapter_ids'] == [chapters[name]['id'] for name in ('early', 'clue')]
+    evidence = context['prerequisite_context']
+    assert evidence.index('early的已写事实') < evidence.index('clue的已写事实')
+    assert evidence.count('early的已写事实') == 1
+    assert '第1卷 / early' in evidence
+    assert 'future的已写事实' not in evidence
+    assert context['previous_chapter_content'] == 'previous的已写事实'
+    # Selection is request-local; an empty selection returns the unchanged automatic context.
+    reset = (await client.post(endpoint, json={'prerequisite_chapter_ids': []})).json()
+    assert reset['prerequisite_context'] == ''
+    assert reset['previous_context'] == context['previous_context']
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('endpoint', ['novel-write', 'novel-write-stream'])
+async def test_write_sends_fresh_selected_chapters_and_preserves_sources(client, monkeypatch, endpoint):
+    base, chapters = await _create_prerequisite_chapters(client)
+    ids = [chapters[name]['id'] for name in ('early', 'clue')]
+    current = f"{base}/chapters/{chapters['current']['id']}"
+    await client.post(f'{current}/novel-write-context', json={'prerequisite_chapter_ids': ids})
+    await client.put(f"{base}/chapters/{ids[0]}", json={'content': '更新后的事实：信物已交给妹妹'})
+    prompts = []
+
+    async def fake_chat(config_id, messages, **kwargs):
+        prompts.append("\n".join(message["content"] for message in messages[1:]))
+        return '新章节正文'
+
+    async def fake_stream(config_id, messages, **kwargs):
+        prompts.append("\n".join(message["content"] for message in messages[1:]))
+        yield '新章节正文'
+
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'chat', fake_chat)
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'stream_chat', fake_stream)
+    response = await client.post(f'{current}/{endpoint}', json={
+        'llm_config_id': 'test-config', 'prerequisite_chapter_ids': ids,
+        'write_context': {'previous_context': '手动调整的背景', 'previous_chapter_content': '手动调整的衔接'},
+    })
+    assert response.status_code == 200
+    assert len(prompts) == 1
+    assert '更新后的事实：信物已交给妹妹' in prompts[0]
+    assert 'clue的已写事实' in prompts[0]
+    assert '手动调整的衔接' in prompts[0]
+    assert 'future的已写事实' not in prompts[0]
+    assert (await client.get(current)).json()['content'] == '新章节正文'
+    generation = (await client.get(current)).json()['generation_context']
+    assert [item['id'] for item in generation['prerequisite_chapters']] == ids
+    assert generation['generated_at']
+    assert all(item['updated_at'] for item in generation['prerequisite_chapters'])
+    assert (await client.get(f'{base}/chapters/{ids[0]}')).json()['content'] == '更新后的事实：信物已交给妹妹'
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('endpoint', [
+    'novel-write-context', 'novel-write', 'novel-write-stream', 'novel-write-context/summary',
+])
+@pytest.mark.parametrize('invalid', ['current', 'future', 'blank', 'missing', 'foreign'])
+async def test_invalid_prerequisites_rejected_before_model_call(client, monkeypatch, endpoint, invalid):
+    base, chapters = await _create_prerequisite_chapters(client)
+    if invalid == 'foreign':
+        other = (await client.post('/api/v1/projects', json={'name': '其他作品'})).json()
+        foreign = (await client.post(f"/api/v1/projects/{other['id']}/chapters", json={
+            'title': '其他作品章节', 'content': '不应读取的正文',
+        })).json()
+        invalid_id = foreign['id']
+    else:
+        invalid_id = chapters[invalid]['id'] if invalid in chapters else 'missing-id'
+
+    async def unexpected_chat(*args, **kwargs):
+        pytest.fail('Invalid reference must be rejected before calling the model')
+
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'chat', unexpected_chat)
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'stream_chat', unexpected_chat)
+    response = await client.post(f"{base}/chapters/{chapters['current']['id']}/{endpoint}", json={
+        'llm_config_id': 'test-config', 'prerequisite_chapter_ids': [invalid_id],
+    })
+    assert response.status_code == 400
+    assert '前置章节' in response.json()['detail']
+    assert (await client.get(f"{base}/chapters/{chapters['current']['id']}")).json()['content'] == 'current的已写事实'
+
+
+@pytest.mark.anyio
+async def test_previous_summary_includes_cross_volume_selection_once(client, monkeypatch):
+    base, chapters = await _create_prerequisite_chapters(client)
+    prompts = []
+
+    async def fake_chat(config_id, messages, **kwargs):
+        prompts.append("\n".join(message["content"] for message in messages[1:]))
+        return '跨卷背景总结'
+
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'chat', fake_chat)
+    response = await client.post(f"{base}/chapters/{chapters['current']['id']}/novel-write-context/summary", json={
+        'llm_config_id': 'test-config',
+        'prerequisite_chapter_ids': [chapters[name]['id'] for name in ('previous', 'clue', 'early', 'early')],
+    })
+    assert response.status_code == 200
+    assert response.json() == {'previous_context': '跨卷背景总结', 'chapter_count': 3}
+    assert prompts[0].count('previous的已写事实') == 1
+    assert prompts[0].index('early的已写事实') < prompts[0].index('clue的已写事实') < prompts[0].index('previous的已写事实')
+
+
+def test_all_selected_chapters_survive_context_budget_and_custom_templates():
+    sources = [
+        {'chapter_id': str(index), 'title': f'章节{index}', 'volume_title': '第一卷',
+         'summary': '', 'content': '正文' * 10000 + f'结尾事实{index}'}
+        for index in range(20)
+    ]
+    evidence = chapter_service._format_prerequisite_context(sources)
+    summary = chapter_service._format_previous_chapters_for_ai_summary(sources)
+    for index in range(20):
+        assert f'结尾事实{index}' in evidence
+        assert f'结尾事实{index}' in summary
+    assert evidence.count('前部已省略') == 20
+    assert len(evidence) < 34000
+    context = {'chapter_title': '当前章节', 'prerequisite_context': evidence}
+    for template in (
+        '{chapter_title}', '{chapter_title}\n{prerequisite_context}',
+        '{chapter_title}\n{prerequisite_context!s}', '{{prerequisite_context}}',
+    ):
+        prompt_values = {NOVEL_WRITE_USER_TEMPLATE_KEY: template}
+        messages = chapter_service.build_novel_write_messages(context, prompt_values)
+        assert "\n".join(message["content"] for message in messages[1:]).count('【可选前置章节】') == 1
+        continuation = chapter_service.build_novel_write_continuation_messages(context, '半段正文', prompt_values)
+        assert evidence in continuation[1]['content']
+
+
+@pytest.mark.anyio
+async def test_standalone_chapter_candidates_and_first_chapter(client):
+    project = (await client.post('/api/v1/projects', json={'name': '无大纲作品'})).json()
+    base = f"/api/v1/projects/{project['id']}/chapters"
+    chapters = [(await client.post(base, json={'title': str(index), 'content': '已写正文', 'sort_order': index})).json() for index in range(3)]
+    first = (await client.post(f"{base}/{chapters[0]['id']}/novel-write-context", json={})).json()
+    assert first['prerequisite_chapters'] == []
+    last = (await client.post(f"{base}/{chapters[2]['id']}/novel-write-context", json={})).json()
+    assert [item['id'] for item in last['prerequisite_chapters']] == [item['id'] for item in chapters[:2]]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('endpoint', [
+    'novel-write-context', 'novel-write', 'novel-write-stream', 'novel-write-context/summary',
+])
+async def test_prerequisite_count_limit_and_foreign_target(client, endpoint):
+    base, chapters = await _create_prerequisite_chapters(client)
+    response = await client.post(f"{base}/chapters/{chapters['current']['id']}/{endpoint}", json={
+        'llm_config_id': 'test-config', 'prerequisite_chapter_ids': ['chapter-id'] * 51,
+    })
+    assert response.status_code == 422
+    other = (await client.post('/api/v1/projects', json={'name': '其他作品'})).json()
+    response = await client.post(
+        f"/api/v1/projects/{other['id']}/chapters/{chapters['current']['id']}/{endpoint}",
+        json={'llm_config_id': 'test-config', 'prerequisite_chapter_ids': []},
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('endpoint', ['novel-write', 'novel-write-stream'])
+async def test_generation_reference_record_changes_only_after_success(client, monkeypatch, endpoint):
+    base, chapters = await _create_prerequisite_chapters(client)
+    current = f"{base}/chapters/{chapters['current']['id']}"
+
+    async def write(*args, **kwargs):
+        return '成功生成的正文'
+
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'chat', write)
+    response = await client.post(f'{current}/novel-write', json={
+        'llm_config_id': 'test-config', 'prerequisite_chapter_ids': [chapters['early']['id']],
+    })
+    assert response.status_code == 200
+    record = (await client.get(current)).json()['generation_context']
+    await client.put(current, json={'content': '手动修订后的正文', 'generation_context': {'invalid': True}})
+    assert (await client.get(current)).json()['generation_context'] == record
+
+    async def failed_write(*args, **kwargs):
+        raise RuntimeError('simulated model failure')
+
+    async def failed_stream(*args, **kwargs):
+        yield '未完成的生成内容'
+        raise RuntimeError('simulated stream failure')
+
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'chat', failed_write)
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'stream_chat', failed_stream)
+    body = {'llm_config_id': 'test-config', 'prerequisite_chapter_ids': [chapters['clue']['id']]}
+    if endpoint == 'novel-write':
+        with pytest.raises(RuntimeError):
+            await client.post(f'{current}/{endpoint}', json=body)
+    else:
+        response = await client.post(f'{current}/{endpoint}', json=body)
+        assert 'event: error' in response.text
+    saved = (await client.get(current)).json()
+    assert saved['generation_context'] == record
+    assert saved['content'] == '手动修订后的正文'
+
+    async def empty_write(*args, **kwargs):
+        return '  '
+
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'chat', empty_write)
+    empty = await client.post(f'{current}/novel-write', json=body)
+    assert empty.status_code == 502
+    assert (await client.get(current)).json()['generation_context'] == record
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'chat', write)
+    await client.post(f'{current}/novel-write', json={'llm_config_id': 'test-config', 'prerequisite_chapter_ids': []})
+    assert (await client.get(current)).json()['generation_context']['prerequisite_chapters'] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('endpoint', ['novel-write', 'novel-write-stream'])
+async def test_custom_writer_system_keeps_multichapter_kernel(client, monkeypatch, endpoint):
+    from app.llm.prompts.long_novel import LONG_NOVEL_WRITER_SYSTEM_PREFIX
+    base, chapters = await _create_prerequisite_chapters(client)
+    context = (await client.get('/api/v1/system-settings/prompts/novel_write.system')).json()
+    assert '多章参考' in context['default_value']
+    await client.put('/api/v1/system-settings/prompts/novel_write.system', json={'value': '文风克制，保持人物声音。'})
+    captured = []
+
+    async def fake_write(config_id, messages, **kwargs):
+        captured.append(messages)
+        return '接续参考章节的正文'
+
+    async def fake_stream(config_id, messages, **kwargs):
+        yield await fake_write(config_id, messages, **kwargs)
+
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'chat', fake_write)
+    monkeypatch.setattr(chapters_api.llm_orchestrator, 'stream_chat', fake_stream)
+    response = await client.post(f"{base}/chapters/{chapters['current']['id']}/{endpoint}", json={
+        'llm_config_id': 'test-config', 'prerequisite_chapter_ids': [chapters['early']['id'], chapters['clue']['id']],
+    })
+    assert response.status_code == 200
+    if endpoint.endswith('-stream'):
+        assert 'event: done' in response.text
+    system = captured[-1][0]['content']
+    user = '\n'.join(item['content'] for item in captured[-1][1:])
+    assert system.startswith(LONG_NOVEL_WRITER_SYSTEM_PREFIX)
+    assert '文风克制，保持人物声音。' in system
+    assert '目录顺序不必然等于故事时间' in system
+    assert '不凭缺失推断事件未发生' in system
+    assert 'early的已写事实' in user and 'clue的已写事实' in user
+    reset = await client.post('/api/v1/system-settings/prompts/novel_write.system/reset')
+    assert reset.json()['effective_value'] == NOVEL_WRITE_SYSTEM

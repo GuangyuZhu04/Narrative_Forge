@@ -200,7 +200,7 @@ def test_deepseek_responses_call_token_limit_overrides_default_alias(
     assert "max_completion_tokens" not in payload
 
 
-@pytest.mark.parametrize("model", ["deepseek-v4-flash", "deepseek-v4-pro"])
+@pytest.mark.parametrize("model", ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"])
 def test_deepseek_v4_models_use_responses_api_by_default(model):
     provider = DeepSeekProvider({**_config(), "model_name": model})
 
@@ -235,7 +235,7 @@ def test_deepseek_v4_pro_can_explicitly_use_responses_api():
     assert provider._uses_responses_api({"api_mode": "responses"}) is True
 
 
-@pytest.mark.parametrize("model", ["deepseek-v4-flash", "deepseek-v4-pro"])
+@pytest.mark.parametrize("model", ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"])
 def test_deepseek_explicit_chat_mode_overrides_v4_and_is_not_forwarded(model):
     provider = DeepSeekProvider({**_config(), "model_name": model})
 
@@ -332,7 +332,8 @@ def test_deepseek_responses_maps_reasoning_effort_none():
 
 
 @pytest.mark.anyio
-async def test_deepseek_v4_pro_posts_to_responses_endpoint(monkeypatch):
+@pytest.mark.parametrize("model", ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"])
+async def test_deepseek_models_post_to_responses_endpoint(monkeypatch, model):
     from app.llm.providers import deepseek as deepseek_module
 
     captured: dict = {}
@@ -344,7 +345,7 @@ async def test_deepseek_v4_pro_posts_to_responses_endpoint(monkeypatch):
             200,
             json={
                 "id": "resp_pro_1",
-                "model": "deepseek-v4-pro",
+                "model": model,
                 "status": "completed",
                 "store": False,
                 "previous_response_id": None,
@@ -367,13 +368,13 @@ async def test_deepseek_v4_pro_posts_to_responses_endpoint(monkeypatch):
         lambda **kwargs: real_async_client(transport=transport, **kwargs),
     )
 
-    result = await DeepSeekProvider(_config()).response(
+    result = await DeepSeekProvider({**_config(), "model_name": model}).response(
         [{"role": "user", "content": "写作"}],
         max_tokens=321,
     )
 
     assert captured["url"] == "https://api.deepseek.com/responses"
-    assert captured["payload"]["model"] == "deepseek-v4-pro"
+    assert captured["payload"]["model"] == model
     assert captured["payload"]["max_output_tokens"] == 321
     assert result.text == "完成"
     assert result.response_id == "resp_pro_1"

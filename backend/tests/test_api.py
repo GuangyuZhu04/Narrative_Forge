@@ -18,7 +18,7 @@ from app.db.session import get_db
 from app.services.novel_agent_service import NovelAgentOutputError, novel_agent_service
 
 
-TEST_DATABASE_URL = "sqlite+aiosqlite:///./test_db.db"
+TEST_DATABASE_URL = "sqlite+aiosqlite://"
 
 test_engine = create_async_engine(
     TEST_DATABASE_URL, connect_args={"check_same_thread": False}
@@ -2110,19 +2110,22 @@ async def test_novel_agent_continue_syncs_project_knowledge_into_plan_and_write(
 
     planner_call = next(call for call in calls if call["kwargs"].get("response_format"))
     planner_prompt = planner_call["messages"][1]["content"]
+    assert planner_call["messages"][1]["_cache_stable"] is True
+    assert "written_count" not in planner_prompt
+    chapter_state = json.loads(planner_call["messages"][2]["content"].split("\n", 1)[1])
     assert "魔法必须遵守代价守恒" in planner_prompt
     assert "星图远征大纲" in planner_prompt
     assert "林远在雪港与苏岚会合并发现星图缺角" in planner_prompt
     assert "谨慎的星图修复师" in planner_prompt
     assert "共同寻找完整星图" in planner_prompt
     assert "雪港钟楼" in planner_prompt
-    assert '"written_count": 1' in planner_prompt
-    assert '"blank_count": 1' in planner_prompt
-    assert f'"chapter_ids": ["{target_chapter_id}"]' in planner_prompt
+    assert chapter_state["chapter_state"]["written_count"] == 1
+    assert chapter_state["chapter_state"]["blank_count"] == 1
+    assert chapter_state["resolved_targets"]["chapter_ids"] == [target_chapter_id]
     assert "这段私密人物设定不得提供给 AI" not in planner_prompt
 
     writer_call = next(call for call in calls if not call["kwargs"].get("response_format"))
-    writer_prompt = writer_call["messages"][1]["content"]
+    writer_prompt = '\n'.join(message["content"] for message in writer_call["messages"][1:])
     assert "魔法必须遵守代价守恒" in writer_prompt
     assert "雪港篇后进入王都篇" in writer_prompt
     assert "林远在雪港与苏岚会合并发现星图缺角" in writer_prompt

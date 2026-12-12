@@ -3,10 +3,15 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": { "node": ">=22.12" },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
+    "test:reading": "node --experimental-strip-types --test tests/reading.test.mjs",
+    "test:voice": "node --experimental-strip-types --test tests/voice-input.test.mjs",
+    "test:assist": "node --experimental-strip-types --test tests/assist.test.mjs tests/cache-usage.test.mjs",
+    "test:usage": "node --experimental-strip-types --test tests/provider-usage.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

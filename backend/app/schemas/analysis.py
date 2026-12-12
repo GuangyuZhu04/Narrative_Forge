@@ -1,13 +1,14 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ConsistencyAnalysisRequest(BaseModel):
     llm_config_id: str
     chapter_id: str
     dimensions: list[str] | None = None
+    reference_chapter_ids: list[str] | None = Field(None, max_length=50)
 
 
 class ConsistencyIssue(BaseModel):
@@ -48,6 +49,7 @@ class AnalysisReportResponse(BaseModel):
     issues: list[dict[str, Any]] | None
     suggestions: list[Any] | None
     score: float | None
+    analysis_context: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
 

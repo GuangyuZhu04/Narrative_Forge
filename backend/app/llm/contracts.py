@@ -28,12 +28,19 @@ class LLMUsage:
     total_tokens: int = 0
     cached_input_tokens: int = 0
     reasoning_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_write_30m_tokens: int = 0
+    cache_write_12h_tokens: int = 0
+    cache_write_5m_tokens: int = 0
+    cache_write_1h_tokens: int = 0
+    cache_usage_available: bool = False
+    usage_available: bool = False
 
     def __post_init__(self) -> None:
         if not self.total_tokens:
             self.total_tokens = self.input_tokens + self.output_tokens
 
-    def to_dict(self) -> dict[str, int]:
+    def to_dict(self) -> dict[str, int | bool]:
         return asdict(self)
 
 
@@ -81,7 +88,7 @@ class LLMStreamEvent(TypedDict, total=False):
     item: dict[str, Any]
     call_id: str
     name: str
-    usage: dict[str, int]
+    usage: dict[str, int | bool]
     finish_status: str
     response_id: str
     model: str

@@ -136,7 +136,7 @@ class SceneService:
             db, SCENE_IMPORT_SYSTEM_KEY
         )
         messages = [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": system_prompt, "_cache_stable": True},
             {
                 "role": "user",
                 "content": SCENE_IMPORT_USER.format(text_content=text_content),

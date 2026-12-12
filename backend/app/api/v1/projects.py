@@ -2,10 +2,13 @@ from email.parser import BytesParser
 from email.policy import default as default_email_policy
 from pathlib import Path
 import shutil
+from io import BytesIO
+from tempfile import TemporaryFile
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
 from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -14,6 +17,7 @@ from app.models.project import Project
 from app.models.audiobook import AudiobookJob
 from app.services.audiobook_service import AUDIOBOOK_ROOT, audiobook_service
 from app.services.project_service import project_service
+from app.services.project_archive import ArchiveError, MAX_ARCHIVE_BYTES, import_archive
 from app.services.novel_import_service import (
     MAX_IMPORT_BYTES,
     NovelImportError,
@@ -107,7 +111,7 @@ async def list_projects(
     )
 
 
-@router.post("/import", response_model=NovelImportResponse, status_code=201)
+@router.post("/import", response_model=NovelImportResponse, response_model_exclude_unset=True, status_code=201)
 async def import_novel(
     request: Request,
     filename: str | None = Query(None, max_length=255),
@@ -116,6 +120,21 @@ async def import_novel(
 ):
     content_type = request.headers.get("content-type", "")
     is_multipart = content_type.lower().startswith("multipart/form-data")
+    source_filename = filename or request.headers.get("x-filename")
+    if not is_multipart and source_filename and source_filename.lower().endswith(".nwa"):
+        # Audio projects can exceed the memory and size budget for a manuscript.
+        length = request.headers.get("content-length", "")
+        if length.isdecimal() and int(length) > MAX_ARCHIVE_BYTES:
+            raise HTTPException(status_code=413, detail="项目包超过 8 GiB")
+        with TemporaryFile() as file:
+            async for chunk in request.stream():
+                if file.tell() + len(chunk) > MAX_ARCHIVE_BYTES:
+                    raise HTTPException(status_code=413, detail="项目包超过 8 GiB")
+                await run_in_threadpool(file.write, chunk)
+            try:
+                return await import_archive(db, file, project_name)
+            except ArchiveError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     request_limit = MAX_IMPORT_BYTES + (MAX_MULTIPART_OVERHEAD_BYTES if is_multipart else 0)
 
     content_length = request.headers.get("content-length")
@@ -135,7 +154,6 @@ async def import_novel(
         chunks.append(chunk)
 
     content = b"".join(chunks)
-    source_filename = filename or request.headers.get("x-filename")
     if is_multipart:
         multipart_filename, multipart_content, multipart_project_name = (
             _parse_multipart_novel(content, content_type)
@@ -146,18 +164,20 @@ async def import_novel(
         if project_name is None:
             project_name = multipart_project_name
     if not source_filename:
-        raise HTTPException(status_code=400, detail="请选择要导入的 TXT 或 EPUB 文件")
+        raise HTTPException(status_code=400, detail="请选择要导入的 TXT、EPUB 或 NWA 文件")
     if len(content) > MAX_IMPORT_BYTES:
         raise HTTPException(status_code=413, detail="小说文件大小不能超过 50MB")
 
     try:
+        if source_filename.lower().endswith(".nwa"):
+            return await import_archive(db, BytesIO(content), project_name)
         result = await novel_import_service.import_project(
             db,
             source_filename,
             content,
             project_name=project_name,
         )
-    except NovelImportError as exc:
+    except (NovelImportError, ArchiveError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return NovelImportResponse(

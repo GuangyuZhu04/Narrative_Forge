@@ -13,8 +13,15 @@ from app.llm.contracts import (
     LLMUsage,
 )
 from app.llm.responses import pop_output_format
+from app.llm.prompt_cache import CACHE_MARKER, anthropic_cache_messages, cache_endpoint
 
-from .base import LLMContentFilteredError, LLMOutputTruncatedError, LLMProvider
+from .base import (
+    LLMContentFilteredError,
+    LLMOutputTruncatedError,
+    LLMProvider,
+    LLMProviderConfigurationError,
+    usage_on_error,
+)
 
 
 class AnthropicProvider(LLMProvider):
@@ -59,8 +66,10 @@ class AnthropicProvider(LLMProvider):
             )
             resp.raise_for_status()
             data = resp.json()
-            self._raise_for_stop_reason(data.get("stop_reason"))
-            return self._parse_result(data)
+            result = self._parse_result(data)
+            with usage_on_error(result.usage):
+                self._raise_for_stop_reason(data.get("stop_reason"))
+            return result
 
     async def chat_completion(self, messages: list[dict], **kwargs) -> str:
         return (await self.response(messages, **kwargs)).text
@@ -85,20 +94,14 @@ class AnthropicProvider(LLMProvider):
             ) as resp:
                 resp.raise_for_status()
                 last_stop_reason = None
-                input_tokens = 0
-                output_tokens = 0
-                cached_input_tokens = 0
+                usage_data: dict[str, Any] = {}
                 async for line in resp.aiter_lines():
                     if not line.startswith("data:"):
                         continue
                     event = json.loads(line[5:].lstrip())
                     event_type = event.get("type")
                     if event_type == "message_start":
-                        usage = (event.get("message") or {}).get("usage") or {}
-                        input_tokens = int(usage.get("input_tokens") or 0)
-                        cached_input_tokens = int(
-                            usage.get("cache_read_input_tokens") or 0
-                        )
+                        usage_data.update((event.get("message") or {}).get("usage") or {})
                     elif event_type == "content_block_delta":
                         delta = event.get("delta") or {}
                         if delta.get("type") == "text_delta" and delta.get("text"):
@@ -114,16 +117,10 @@ class AnthropicProvider(LLMProvider):
                     elif event_type == "message_delta":
                         delta = event.get("delta") or {}
                         last_stop_reason = delta.get("stop_reason") or last_stop_reason
-                        usage = event.get("usage") or {}
-                        output_tokens = int(
-                            usage.get("output_tokens") or output_tokens
-                        )
+                        # Message delta counts are cumulative, not increments.
+                        usage_data.update(event.get("usage") or {})
                     elif event_type == "message_stop":
-                        usage = LLMUsage(
-                            input_tokens=input_tokens,
-                            output_tokens=output_tokens,
-                            cached_input_tokens=cached_input_tokens,
-                        )
+                        usage = self._parse_usage(usage_data)
                         yield {
                             "type": "usage",
                             "content": "",
@@ -141,7 +138,12 @@ class AnthropicProvider(LLMProvider):
         self, messages: list[dict], stream: bool, **kwargs
     ) -> dict:
         params = {**(self.default_params or {}), **kwargs}
-        system, converted_messages = self._convert_messages(messages)
+        cache_enabled = cache_endpoint("anthropic", self.base_url, params)
+        cache_enabled = params.pop("prompt_cache_enabled", True) is not False and cache_enabled
+        if cache_enabled and any(message.get(CACHE_MARKER) is True for message in messages):
+            system, converted_messages = anthropic_cache_messages(messages)
+        else:
+            system, converted_messages = self._convert_messages(messages)
         max_tokens = params.pop("max_tokens", None) or params.pop(
             "max_output_tokens", None
         )
@@ -171,7 +173,36 @@ class AnthropicProvider(LLMProvider):
                 if key in self.MESSAGE_PARAMS and value is not None
             }
         )
+        if depth := params.get("_thinking_depth"):
+            self._apply_thinking_depth(payload, depth)
         return payload
+
+    @staticmethod
+    def _apply_thinking_depth(payload: dict, depth: str) -> None:
+        # Newer Claude models reject sampling controls even with thinking off.
+        for key in ("temperature", "top_p", "top_k"):
+            payload.pop(key, None)
+        output = dict(payload.get("output_config") or {})
+        output.pop("effort", None)
+        if depth == "none":
+            thinking = {"type": "disabled"}
+        elif depth.isdecimal():
+            budget = int(depth)
+            if not 1024 <= budget < payload["max_tokens"]:
+                raise LLMProviderConfigurationError(
+                    f"Claude 思考预算须至少为 1024 且小于输出上限 {payload['max_tokens']}。"
+                )
+            thinking = {"type": "enabled", "budget_tokens": budget}
+        else:
+            thinking = {"type": "adaptive"}
+            output["effort"] = depth
+        if depth != "none" and (display := (payload.get("thinking") or {}).get("display")):
+            thinking["display"] = display
+        payload["thinking"] = thinking
+        if output:
+            payload["output_config"] = output
+        else:
+            payload.pop("output_config", None)
 
     def _convert_messages(self, messages: list[dict]) -> tuple[str | None, list[dict]]:
         system_parts: list[str] = []
@@ -231,12 +262,7 @@ class AnthropicProvider(LLMProvider):
                 )
                 tool_calls.append(tool_call)
                 output_items.append(tool_call.to_response_item())
-        usage_data = data.get("usage") or {}
-        usage = LLMUsage(
-            input_tokens=int(usage_data.get("input_tokens") or 0),
-            output_tokens=int(usage_data.get("output_tokens") or 0),
-            cached_input_tokens=int(usage_data.get("cache_read_input_tokens") or 0),
-        )
+        usage = self._parse_usage(data.get("usage") or {})
         return LLMResult(
             text=self._extract_text(data),
             output_items=output_items,
@@ -245,6 +271,26 @@ class AnthropicProvider(LLMProvider):
             finish_status=self._finish_status(data.get("stop_reason")),
             response_id=data.get("id"),
             model=data.get("model") or self.model,
+        )
+
+    @staticmethod
+    def _parse_usage(usage: dict[str, Any]) -> LLMUsage:
+        cached = int(usage.get("cache_read_input_tokens") or 0)
+        written = int(usage.get("cache_creation_input_tokens") or 0)
+        writes = usage.get("cache_creation") or {}
+        # Anthropic's input_tokens counts only ordinary input; normalize to
+        # the total-input denominator used by the other providers.
+        return LLMUsage(
+            input_tokens=int(usage.get("input_tokens") or 0) + cached + written,
+            output_tokens=int(usage.get("output_tokens") or 0),
+            usage_available="input_tokens" in usage and "output_tokens" in usage,
+            cached_input_tokens=cached,
+            cache_usage_available=any(
+                key in usage for key in ("cache_read_input_tokens", "cache_creation_input_tokens")
+            ),
+            cache_write_tokens=written,
+            cache_write_5m_tokens=int(writes.get("ephemeral_5m_input_tokens") or 0),
+            cache_write_1h_tokens=int(writes.get("ephemeral_1h_input_tokens") or 0),
         )
 
     @staticmethod

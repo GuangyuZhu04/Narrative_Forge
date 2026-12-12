@@ -1,13 +1,24 @@
 # 文脉工坊（Narrative Forge）— 启动与使用说明
 
+2026-12-13 的 [Windows 单文件版](dist/2026-12-13-prompts/NarrativeForge.exe)支持在「设置 → 模型配置」调整默认思考深度，或在创作页面临时选择。可从已保存配置的 API 读取档位，也可按接口文档填写。详见[模型适配说明](docs/llm-providers.md)。
+
+2026-12-02 的桌面源码与 Web 使用相同的共享写作界面与 API。Windows 本地验证包的位置与升级方法见 [Windows 使用说明](WINDOWS_EXE.md)。macOS 可用同一份源码在目标平台构建。
+
+2026-11-11 源码更新：AI 助手增加候选采纳与版本保护，模型配置页增加服务商 Token 用量，API 增加稳定前缀缓存适配。见 [写作流程](docs/writing-workflow.md) 和 [缓存与用量](docs/prompt-cache.md)。已有安装包需重新构建才能包含这些改动。
+
+2026-10-23：新增语音输入。选中文字框后，点击右下角「语音输入」即可用普通话或英语填写文字，支持普通表单与章节编辑器。详见 [语音输入说明](docs/voice-input.md)。
+
+2026-10-02：新增 macOS `.app`、ZIP 和 DMG 构建，支持 Apple Silicon 与 Intel 单架构包。见 [macOS 打包与使用说明](MACOS_APP.md)。
+
+2026-09-10：正文编辑新增四种颜色的选区高亮和阅读模式（主题、排版、目录、进度、书签及按屏翻页）。见 [文字高亮与阅读模式](docs/reading-highlights.md)。
+
 ## 1. 环境要求
 
 | 依赖 | 最低版本 | 说明 |
 |------|----------|------|
 | Python | 3.11+ | 后端运行环境 |
-| Node.js | 18+ | 前端运行环境 |
+| Node.js | 22.12+ 或 24 LTS | Vite 8 前端构建环境，建议 24 LTS |
 | npm | 9+ | 前端包管理器 |
-| Node.js / pnpm | 20+ / 9+ | 仅 `dsh/` 插件工作区需要 |
 | Git | 2.x | 版本控制（可选） |
 
 ---
@@ -39,13 +50,14 @@ narrative-forge/
 │   │   ├── types/           # TypeScript 类型定义
 │   │   └── utils/           # 工具函数
 │   └── package.json         # 前端依赖配置
-├── dsh/                     # DeepSeek Harness 插件工作区与小说创作预设
-└── docs/                    # 项目文档（含 DSH 插件设计与转换计划）
+└── docs/                    # 项目文档
 ```
 
 > 开源副本不包含本地数据库、上传图片、日志、`.env` 或任何用户小说内容。详见 [OPEN_SOURCE.md](OPEN_SOURCE.md)。
 
 > Windows 单文件 exe 构建与运行说明见 [WINDOWS_EXE.md](WINDOWS_EXE.md)。
+
+> macOS 应用构建、安装、数据迁移与可选签名公证见 [MACOS_APP.md](MACOS_APP.md)。运行桌面包无需安装 Python 或 Node.js。
 
 ---
 
@@ -57,13 +69,13 @@ narrative-forge/
 > cd open_source_release/narrative-forge
 > ```
 >
-> 仓库根目录也有一套同名的 `backend` 和 `frontend`；两套核心代码保持同步，但开源副本额外包含桌面打包与发布说明。请确认终端位于你准备运行的目录，避免端口被另一套实例占用。
+> 仓库根目录也有一套同名的 `backend` 和 `frontend`，直接从仓库根目录执行 `cd frontend` 会启动另一套前端，其中不包含本开源副本的新功能。
 
 ### 3.1 安装依赖
 
 ```bash
 cd backend
-pip install fastapi uvicorn sqlalchemy aiosqlite alembic httpx pydantic pydantic-settings cryptography python-dotenv aiofiles
+pip install fastapi uvicorn sqlalchemy aiosqlite alembic httpx pydantic pydantic-settings cryptography python-dotenv aiofiles python-docx
 ```
 
 或使用项目配置安装：
@@ -214,8 +226,6 @@ npx tsc --noEmit
 
 `deepseek-v4-flash` 与 `deepseek-v4-pro` 默认通过 DeepSeek Responses API 调用；该接口是无状态的，项目会在本地保存并重放完整历史。需要兼容旧接口时，可在 Agent 界面关闭 Responses 以回退 Chat Completions。
 
-“对话创作”的章节合同按批次保存断点。模型偶发返回非完整 JSON、错误数量或截断响应时，当前章节批次会自动重试最多 3 次；此前已完成的章节不会重复规划。
-
 ### 第二步：创建项目
 
 1. 在首页点击「新建项目」
@@ -223,9 +233,7 @@ npx tsc --noEmit
 3. 点击「创建」
 4. 在项目卡片中可继续添加、更换或删除封面
 
-已有小说也可以在首页点击「导入小说」，选择不超过 50MB 的 TXT 或 EPUB 文件。TXT
-会按常见章节标题自动切分；EPUB 会按书脊阅读顺序导入正文，并读取书名、作者、简介和封面。
-导入完成后会一次性创建项目、章节及关联的导入大纲。
+要恢复项目，在首页点击「导入作品」，选择 `.nwa` 备份。可沿用原名或填写新名称，每次导入都会创建独立项目。
 
 ### 第三步：构建大纲
 
@@ -286,8 +294,8 @@ MiniMax 音色库通过官方接口查询和删除音色，删除后会立即重
 ### 第九步：导出
 
 1. 点击左侧导航「导出」
-2. 选择导出格式（Markdown / TXT / DOCX）
-3. 勾选是否包含大纲和人物档案
+2. 备份作品时选择「完整项目备份 (NWA)」。项目包包含书稿、版本、创作资料、会话、阅读进度、本地草稿和项目附件
+3. 导出书稿时可选择 Markdown、TXT 或 DOCX
 4. 点击「导出」下载文件
 5. 点击「一键导出到番茄」或「一键导出到起点」可复制平台投稿文本并打开作者后台
 
@@ -301,7 +309,6 @@ MiniMax 音色库通过官方接口查询和删除音色，删除后会立即重
 |------|------|------|------|
 | 项目 | GET | `/api/v1/projects` | 获取项目列表（分页） |
 | 项目 | POST | `/api/v1/projects` | 创建项目 |
-| 项目 | POST | `/api/v1/projects/import` | 从 TXT/EPUB 导入小说项目（原始文件体或 multipart） |
 | 项目 | GET | `/api/v1/projects/{id}` | 获取项目详情 |
 | 项目 | PUT | `/api/v1/projects/{id}` | 更新项目 |
 | 项目 | PUT | `/api/v1/projects/{id}/cover` | 上传或更换项目封面 |
@@ -348,7 +355,7 @@ MiniMax 音色库通过官方接口查询和删除音色，删除后会立即重
 | 分析 | POST | `/api/v1/projects/{pid}/analysis/consistency` | 一致性分析 |
 | 分析 | POST | `/api/v1/projects/{pid}/analysis/consistency/stream` | 流式一致性分析（SSE） |
 | 分析 | GET | `/api/v1/projects/{pid}/analysis/reports` | 分析报告列表 |
-| 导出 | POST | `/api/v1/projects/{pid}/export` | 导出项目（TXT/Markdown/DOCX） |
+| 导出 | POST | `/api/v1/projects/{pid}/export` | 导出 NWA 项目备份或 TXT/Markdown/DOCX 书稿 |
 | 导出 | POST | `/api/v1/projects/{pid}/export/platform` | 生成番茄/起点平台导出包 |
 | 有声书 | GET / PUT | `/api/v1/projects/{pid}/audiobook/config` | 读取或保存 TTS/声音配置 |
 | 有声书 | PATCH | `/api/v1/projects/{pid}/audiobook/config/character-voices` | 单独保存人物音色映射 |
@@ -396,7 +403,7 @@ server: {
 
 ### Q: 导出 DOCX 格式报错
 
-**A**: DOCX 导出依赖 `python-docx` 库，需额外安装：
+DOCX 导出使用项目依赖 `python-docx`。旧源码环境缺少此模块时，可运行以下命令。
 
 ```bash
 pip install python-docx

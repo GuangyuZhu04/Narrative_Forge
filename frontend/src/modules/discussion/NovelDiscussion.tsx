@@ -1,3 +1,8 @@
+import { ThinkingDepthSelect } from '@/components/ThinkingDepthSelect'
+import { thinkingHeaders } from '@/features/writing/thinkingDepth'
+import { useThinkingDepth } from '@/features/writing/useThinkingDepth'
+import { readJsonSse } from '@/utils/jsonSse'
+import { usePageStreams } from '@/utils/usePageStreams'
 import React, {
   useCallback,
   useEffect,
@@ -72,9 +77,6 @@ interface Toast {
 }
 
 let toastId = 0
-
-const defaultSystemPrompt =
-  '你是一位专业的中文长篇小说创作顾问。你需要和作者进行多轮讨论，帮助作者梳理故事设定、人物动机、情节推进、章节安排、冲突升级和伏笔回收。回答应当具体、可落地，尽量给出可直接导入小说项目的内容。'
 
 const getApiErrorDetail = (error: unknown, fallback: string) => {
   const detail = (error as { response?: { data?: { detail?: unknown } } }).response
@@ -179,6 +181,28 @@ const formatCharacter = (character: Character) => {
   return lines.join('\n')
 }
 
+// Observe the unbounded text inside the clipping container. This also measures
+// incoming streamed text and reflow after a font or viewport change.
+function useCollapsibleText(enabled: boolean, limit: number) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [overflowing, setOverflowing] = useState(false)
+
+  useEffect(() => {
+    const element = ref.current
+    if (!enabled || !element) return
+    const observer = new ResizeObserver(() => {
+      const overflow = element.scrollHeight > limit + 1
+      setOverflowing(overflow)
+      if (!overflow) setExpanded(false)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [enabled, limit])
+
+  return { ref, expanded, setExpanded, overflowing: enabled && overflowing }
+}
+
 interface DiscussionMessageBubbleProps {
   message: DiscussionMessage
   onExport: (text: string) => void
@@ -190,61 +214,15 @@ const DiscussionMessageBubble: React.FC<DiscussionMessageBubbleProps> = ({
 }) => {
   const isUser = message.role === 'user'
   const canCollapse = isUser
-  const [expanded, setExpanded] = useState(false)
-  const [isOverflowing, setIsOverflowing] = useState(false)
-  const [thinkingExpanded, setThinkingExpanded] = useState(false)
-  const [thinkingOverflowing, setThinkingOverflowing] = useState(false)
-  const contentRef = useRef<HTMLDivElement | null>(null)
-  const thinkingRef = useRef<HTMLDivElement | null>(null)
   const thinkingContent = !isUser ? message.thinking_content?.trim() || '' : ''
-
-  useEffect(() => {
-    if (!canCollapse) {
-      setExpanded(false)
-      setIsOverflowing(false)
-      return
-    }
-
-    const element = contentRef.current
-    if (!element) return
-
-    const updateOverflow = () => {
-      const nextIsOverflowing =
-        element.scrollHeight > COLLAPSED_MESSAGE_MAX_HEIGHT_PX + 1
-      setIsOverflowing(nextIsOverflowing)
-      if (!nextIsOverflowing) setExpanded(false)
-    }
-
-    updateOverflow()
-    const resizeObserver = new ResizeObserver(updateOverflow)
-    resizeObserver.observe(element)
-
-    return () => resizeObserver.disconnect()
-  }, [canCollapse, message.content])
-
-  useEffect(() => {
-    if (!thinkingContent) {
-      setThinkingExpanded(false)
-      setThinkingOverflowing(false)
-      return
-    }
-
-    const element = thinkingRef.current
-    if (!element) return
-
-    const updateOverflow = () => {
-      const nextIsOverflowing =
-        element.scrollHeight > COLLAPSED_THINKING_MAX_HEIGHT_PX + 1
-      setThinkingOverflowing(nextIsOverflowing)
-      if (!nextIsOverflowing) setThinkingExpanded(false)
-    }
-
-    updateOverflow()
-    const resizeObserver = new ResizeObserver(updateOverflow)
-    resizeObserver.observe(element)
-
-    return () => resizeObserver.disconnect()
-  }, [thinkingContent])
+  const { ref: contentRef, expanded, setExpanded, overflowing: isOverflowing } =
+    useCollapsibleText(canCollapse, COLLAPSED_MESSAGE_MAX_HEIGHT_PX)
+  const {
+    ref: thinkingRef,
+    expanded: thinkingExpanded,
+    setExpanded: setThinkingExpanded,
+    overflowing: thinkingOverflowing,
+  } = useCollapsibleText(Boolean(thinkingContent), COLLAPSED_THINKING_MAX_HEIGHT_PX)
 
   const actionButtonClass = isUser
     ? 'text-white hover:bg-blue-500'
@@ -285,7 +263,6 @@ const DiscussionMessageBubble: React.FC<DiscussionMessageBubbleProps> = ({
             </div>
             <div className="relative">
               <div
-                ref={thinkingRef}
                 className={`whitespace-pre-wrap leading-relaxed transition-[max-height] duration-200 ${
                   thinkingOverflowing && !thinkingExpanded
                     ? 'overflow-hidden'
@@ -298,7 +275,7 @@ const DiscussionMessageBubble: React.FC<DiscussionMessageBubbleProps> = ({
                       : undefined,
                 }}
               >
-                {thinkingContent}
+                <div ref={thinkingRef}>{thinkingContent}</div>
               </div>
               {thinkingOverflowing && !thinkingExpanded && (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-amber-50 to-transparent" />
@@ -309,7 +286,6 @@ const DiscussionMessageBubble: React.FC<DiscussionMessageBubbleProps> = ({
 
         <div className="relative">
           <div
-            ref={contentRef}
             className={`whitespace-pre-wrap transition-[max-height] duration-200 ${
               canCollapse && isOverflowing && !expanded ? 'overflow-hidden' : ''
             }`}
@@ -320,7 +296,7 @@ const DiscussionMessageBubble: React.FC<DiscussionMessageBubbleProps> = ({
                   : undefined,
             }}
           >
-            {message.content}
+            <div ref={contentRef}>{message.content}</div>
           </div>
           {canCollapse && isOverflowing && !expanded && (
             <div
@@ -430,7 +406,9 @@ const DiscussionMessageIndexSidebar: React.FC<
 }
 
 export const NovelDiscussion: React.FC = () => {
+  const depth = useThinkingDepth()
   const { projectId } = useParams<{ projectId: string }>()
+  const pageStreams = usePageStreams()
   const navigate = useNavigate()
   const publishAgentDraft = useAgentInputDraftStore(
     (state) => state.publishDraft
@@ -438,12 +416,12 @@ export const NovelDiscussion: React.FC = () => {
   const [sessions, setSessions] = useState<DiscussionSession[]>([])
   const [activeSession, setActiveSession] =
     useState<DiscussionSessionDetail | null>(null)
-  const [loadingSessions, setLoadingSessions] = useState(false)
+  const [loadingSessions, setLoadingSessions] = useState(Boolean(projectId))
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [creatingSession, setCreatingSession] = useState(false)
   const [sending, setSending] = useState(false)
   const [messageDraft, setMessageDraft] = useState('')
-  const [systemPromptDraft, setSystemPromptDraft] = useState(defaultSystemPrompt)
+  const [systemPromptDraft, setSystemPromptDraft] = useState('')
   const [toasts, setToasts] = useState<Toast[]>([])
   const [renameSession, setRenameSession] = useState<DiscussionSession | null>(
     null
@@ -478,6 +456,8 @@ export const NovelDiscussion: React.FC = () => {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const activeSessionIdRef = useRef<string | null>(null)
+  const detailRequest = useRef(0)
+  const [savingPrompt, setSavingPrompt] = useState(false)
   const scrollPositionsRef = useRef<Record<string, number>>({})
 
   const showToast = useCallback((type: ToastType, message: string) => {
@@ -528,45 +508,48 @@ export const NovelDiscussion: React.FC = () => {
       if (activeSessionIdRef.current !== sessionId) {
         saveCurrentScrollPosition()
       }
+      const request = ++detailRequest.current
       setLoadingDetail(true)
       try {
         const detail = (await discussionApi.get(
           projectId,
           sessionId
         )) as unknown as DiscussionSessionDetail
+        if (request !== detailRequest.current) return
         setActiveSession(detail)
-        setSystemPromptDraft(detail.system_prompt || defaultSystemPrompt)
+        setSystemPromptDraft(detail.system_prompt || '')
       } catch {
-        showToast('error', '加载讨论记录失败')
+        if (request === detailRequest.current) showToast('error', '加载讨论记录失败')
       } finally {
-        setLoadingDetail(false)
+        if (request === detailRequest.current) setLoadingDetail(false)
       }
     },
     [projectId, saveCurrentScrollPosition, showToast]
   )
 
-  const loadSessions = useCallback(async () => {
-    if (!projectId) return
-    setLoadingSessions(true)
-    try {
-      const result = (await discussionApi.list(projectId)) as unknown as {
-        data: DiscussionSession[]
-      }
-      const nextSessions = result.data || []
-      setSessions(nextSessions)
-      if (!activeSessionIdRef.current && nextSessions.length > 0) {
-        await loadSessionDetail(nextSessions[0].id)
-      }
-    } catch {
-      showToast('error', '加载小说讨论失败')
-    } finally {
-      setLoadingSessions(false)
-    }
-  }, [projectId, loadSessionDetail, showToast])
-
   useEffect(() => {
+    if (!projectId) return
+    let cancelled = false
+    const loadSessions = async () => {
+      try {
+        const result = (await discussionApi.list(projectId)) as unknown as {
+          data: DiscussionSession[]
+        }
+        if (cancelled) return
+        const nextSessions = result.data || []
+        setSessions(nextSessions)
+        if (!activeSessionIdRef.current && nextSessions.length > 0) {
+          await loadSessionDetail(nextSessions[0].id)
+        }
+      } catch {
+        if (!cancelled) showToast('error', '加载小说讨论失败')
+      } finally {
+        if (!cancelled) setLoadingSessions(false)
+      }
+    }
     void loadSessions()
-  }, [loadSessions])
+    return () => { cancelled = true }
+  }, [projectId, loadSessionDetail, showToast])
 
   useLayoutEffect(() => {
     const sessionId = activeSession?.id
@@ -600,7 +583,6 @@ export const NovelDiscussion: React.FC = () => {
     try {
       const session = (await discussionApi.create(projectId, {
         title: '新的小说讨论',
-        system_prompt: systemPromptDraft || defaultSystemPrompt,
       })) as unknown as DiscussionSession
       setSessions((prev) => [session, ...prev])
       await loadSessionDetail(session.id)
@@ -614,13 +596,17 @@ export const NovelDiscussion: React.FC = () => {
   }
 
   const updateSessionPrompt = async () => {
-    if (!projectId || !activeSession) return
+    if (!projectId || !activeSession || savingPrompt) return
+    setSavingPrompt(true)
     try {
       const updated = (await discussionApi.update(projectId, activeSession.id, {
-        system_prompt: systemPromptDraft || defaultSystemPrompt,
+        system_prompt: systemPromptDraft.trim() ? systemPromptDraft : null,
       })) as unknown as DiscussionSession
+      if (activeSessionIdRef.current === updated.id) {
+        setSystemPromptDraft(current => current === systemPromptDraft ? updated.system_prompt || '' : current)
+      }
       setActiveSession((prev) =>
-        prev ? { ...prev, system_prompt: updated.system_prompt } : prev
+        prev?.id === updated.id ? { ...prev, system_prompt: updated.system_prompt } : prev
       )
       setSessions((prev) =>
         prev.map((session) => (session.id === updated.id ? updated : session))
@@ -628,6 +614,8 @@ export const NovelDiscussion: React.FC = () => {
       showToast('success', '系统提示词已保存')
     } catch {
       showToast('error', '保存系统提示词失败')
+    } finally {
+      setSavingPrompt(false)
     }
   }
 
@@ -744,7 +732,8 @@ export const NovelDiscussion: React.FC = () => {
         `/api/v1/projects/${projectId}/discussions/${session.id}/messages/stream`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          signal: pageStreams.current?.signal,
+          headers: { ...thinkingHeaders(depth.value), 'Content-Type': 'application/json' },
           body: JSON.stringify({
             llm_config_id: cfgId,
             content,
@@ -754,22 +743,12 @@ export const NovelDiscussion: React.FC = () => {
       if (!resp.ok) {
         throw new Error(`AI 回复请求失败（${resp.status}）`)
       }
-      const reader = resp.body?.getReader()
-      if (!reader) throw new Error('AI 回复响应不可读取')
-
-      const decoder = new TextDecoder()
-      let buffer = ''
       let streamDone = false
       let assistantContent = ''
       let thinkingContent = ''
 
-      const handleSseLine = (rawLine: string) => {
-        const line = rawLine.trimEnd()
-        if (!line.startsWith('data: ')) return
-        const data = line.slice(6)
-        if (!data || data === '{}') return
-
-        const parsed = JSON.parse(data) as {
+      await readJsonSse(resp, (event) => {
+        const parsed = event as {
           type?: string
           content?: string
           error?: string
@@ -859,26 +838,12 @@ export const NovelDiscussion: React.FC = () => {
             )
           )
         }
-      }
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-        for (const line of lines) {
-          handleSseLine(line)
-        }
-      }
-      buffer += decoder.decode()
-      if (buffer.trim()) {
-        handleSseLine(buffer)
-      }
+      })
       if (!streamDone) {
         throw new Error('AI 回复未正常结束，请稍后重试')
       }
     } catch (error) {
+      if (pageStreams.current?.signal.aborted) return
       setMessageDraft(content)
       await loadSessionDetail(session.id)
       showToast(
@@ -1142,7 +1107,8 @@ export const NovelDiscussion: React.FC = () => {
         const result = (await characterApi.importFromText(
           projectId,
           cfgId,
-          importText
+          importText,
+          depth.value
         )) as unknown as { count: number }
         showToast('success', `已导出 ${result.count || 0} 个人物`)
       } else if (importTarget === 'outline') {
@@ -1195,8 +1161,8 @@ export const NovelDiscussion: React.FC = () => {
   }
 
   return (
-    <div className="app-wallpaper-canvas flex h-full bg-gray-50">
-      <div className="app-wallpaper-surface flex w-72 flex-col border-r bg-white">
+    <div className="app-wallpaper-canvas flex h-full bg-gray-50 max-md:flex-col">
+      <div className="app-wallpaper-surface flex w-72 flex-col border-r bg-white max-md:max-h-32 max-md:w-full max-md:shrink-0">
         <div className="flex items-center justify-between border-b p-4">
           <h2 className="flex items-center gap-2 text-lg font-semibold">
             <MessageSquare className="h-5 w-5 text-blue-500" />
@@ -1284,7 +1250,7 @@ export const NovelDiscussion: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {activeSession ? (
           <>
             <div className="app-wallpaper-surface border-b bg-white p-4">
@@ -1311,7 +1277,7 @@ export const NovelDiscussion: React.FC = () => {
               </div>
               <div className="flex gap-2">
                 <textarea
-                  className="min-h-[52px] flex-1 resize-y rounded-md border p-2 text-xs leading-relaxed text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="min-h-[52px] min-w-0 flex-1 resize-y rounded-md border p-2 text-xs leading-relaxed text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   value={systemPromptDraft}
                   onChange={(e) => setSystemPromptDraft(e.target.value)}
                 />
@@ -1319,14 +1285,14 @@ export const NovelDiscussion: React.FC = () => {
                   variant="outline"
                   size="sm"
                   onClick={updateSessionPrompt}
-                  disabled={loadingDetail || sending}
+                  disabled={loadingDetail || sending || savingPrompt}
                 >
                   保存提示词
                 </Button>
               </div>
             </div>
 
-            <div className="relative min-h-0 flex-1">
+            <div className="relative min-h-0 flex-1 overflow-hidden max-md:min-h-24">
               {!loadingDetail && activeSession.messages.length > 0 && (
                 <DiscussionMessageIndexSidebar
                   messages={activeSession.messages}
@@ -1381,10 +1347,11 @@ export const NovelDiscussion: React.FC = () => {
               </div>
             </div>
 
-            <div className="app-wallpaper-surface border-t bg-white p-4">
+            <div className="app-wallpaper-surface relative border-t bg-white p-4">
               <div className="mx-auto flex max-w-4xl gap-2">
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
-                  <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ThinkingDepthSelect depth={depth} disabled={sending} />
                     <Button
                       variant="outline"
                       size="sm"
@@ -1398,6 +1365,8 @@ export const NovelDiscussion: React.FC = () => {
                   <textarea
                     className="min-h-[76px] resize-none rounded-md border p-3 text-sm leading-relaxed text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     value={messageDraft}
+                    aria-label="讨论消息"
+                    data-chat-input
                     onChange={(e) => setMessageDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -1584,6 +1553,7 @@ export const NovelDiscussion: React.FC = () => {
             </div>
           ) : (
             <>
+              {importTarget === 'characters' && <ThinkingDepthSelect depth={depth} disabled={importing} />}
               {importTarget === 'chapter_content' && (
                 <div className="space-y-3">
                   <div>

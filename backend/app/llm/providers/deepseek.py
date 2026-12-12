@@ -7,6 +7,7 @@ from typing import Any, AsyncIterator
 import httpx
 
 from app.core.security import decrypt_api_key
+from app.llm.prompt_cache import clean_cache_markers
 from app.llm.contracts import (
     LLMFinishStatus,
     LLMResult,
@@ -29,6 +30,7 @@ from .base import (
     LLMProvider,
     LLMProviderConfigurationError,
     LLMStreamProtocolError,
+    usage_on_error,
 )
 
 
@@ -50,6 +52,7 @@ class DeepSeekProvider(LLMProvider):
     )
     RESPONSES_MODELS = frozenset(
         {
+            "deepseek-flash",
             "deepseek-v4-flash",
             "deepseek-v4-pro",
         }
@@ -124,8 +127,10 @@ class DeepSeekProvider(LLMProvider):
                 )
                 resp.raise_for_status()
                 data = resp.json()
-            self._raise_for_response_status(data)
-            return parse_responses_result(data)
+            result = parse_responses_result(data)
+            with usage_on_error(result.usage):
+                self._raise_for_response_status(data)
+            return result
 
         payload = self._build_payload(messages, stream=False, **kwargs)
         async with httpx.AsyncClient(timeout=self.CHAT_TIMEOUT) as client:
@@ -136,7 +141,8 @@ class DeepSeekProvider(LLMProvider):
             )
             resp.raise_for_status()
             data = resp.json()
-        return self._parse_chat_result(data)
+        with usage_on_error(parse_responses_usage(data.get("usage") or {})):
+            return self._parse_chat_result(data)
 
     async def chat_completion(self, messages: list[dict], **kwargs) -> str:
         return (await self.response(messages, **kwargs)).text
@@ -216,9 +222,7 @@ class DeepSeekProvider(LLMProvider):
             kwargs,
             canonical_key="max_tokens",
         )
-        force_max_thinking = params.pop(
-            "_force_max_thinking", self.FORCE_MAX_THINKING
-        )
+        depth, force_max_thinking = self._pop_thinking_settings(params)
         for private_key in self.API_MODE_PARAMS:
             params.pop(private_key, None)
         output_format = pop_output_format(params)
@@ -234,12 +238,16 @@ class DeepSeekProvider(LLMProvider):
         safe_params = {
             key: value
             for key, value in params.items()
-            if key not in {"model", "messages", "stream"} and value is not None
+            if key not in {
+                "model", "messages", "stream", "prompt_cache_enabled",
+                "prompt_cache_options", "prompt_cache_retention", "prompt_cache_key",
+                "cache_control",
+            } and value is not None
         }
         payload = {
             **safe_params,
             "model": self.model,
-            "messages": deepcopy(messages),
+            "messages": clean_cache_markers(messages, native=True),
             "stream": stream,
         }
         if stream and self.INCLUDE_CHAT_STREAM_USAGE:
@@ -252,13 +260,47 @@ class DeepSeekProvider(LLMProvider):
                     **explicit_stream_options,
                 }
         uses_json_mode = isinstance(payload.get("response_format"), dict)
-        if uses_json_mode:
+        if depth:
+            payload.pop("reasoning", None)
+            self._apply_chat_depth(payload, depth)
+        elif uses_json_mode:
             payload.pop("thinking", None)
             payload.pop("reasoning_effort", None)
         elif force_max_thinking:
             payload["thinking"] = {"type": "enabled"}
             payload["reasoning_effort"] = "max"
         return payload
+
+    def _pop_thinking_settings(self, params: dict) -> tuple[str | None, bool]:
+        depth = params.pop("_thinking_depth", None)
+        levels = params.pop("_thinking_levels", None)
+        force_max = params.pop("_force_max_thinking", self.FORCE_MAX_THINKING)
+        if levels is not None:
+            # Agent planning uses a low-effort hint. Both that hint and the
+            # legacy max default must respect explicit gateway capabilities.
+            force_max = force_max and "max" in levels
+            if params.get("reasoning_effort") not in levels:
+                params.pop("reasoning_effort", None)
+            reasoning = params.get("reasoning")
+            if isinstance(reasoning, dict) and reasoning.get("effort") not in levels:
+                params["reasoning"] = {k: v for k, v in reasoning.items() if k != "effort"}
+                if not params["reasoning"]:
+                    del params["reasoning"]
+            if not levels:
+                params.pop("reasoning", None)
+                params.pop("thinking", None)
+        return depth, bool(force_max)
+
+    @staticmethod
+    def _apply_chat_depth(payload: dict, depth: str) -> None:
+        if depth == "none":
+            payload["thinking"] = {"type": "disabled"}
+            payload.pop("reasoning_effort", None)
+        else:
+            payload["thinking"] = {"type": "enabled"}
+            payload["reasoning_effort"] = depth
+            for key in ("temperature", "presence_penalty", "frequency_penalty"):
+                payload.pop(key, None)
 
     def _uses_responses_api(self, kwargs: dict) -> bool:
         params: dict[str, Any] = {**self.default_params, **kwargs}
@@ -289,8 +331,8 @@ class DeepSeekProvider(LLMProvider):
     def _validate_responses_model(self) -> None:
         if not self.supports_responses_model(self.model):
             raise LLMProviderConfigurationError(
-                "DeepSeek /responses currently supports deepseek-v4-flash "
-                "and deepseek-v4-pro"
+                "DeepSeek /responses supports deepseek-flash, deepseek-v4-pro "
+                "and the legacy deepseek-v4-flash alias"
             )
 
     def _build_responses_payload(
@@ -301,9 +343,7 @@ class DeepSeekProvider(LLMProvider):
             kwargs,
             canonical_key="max_output_tokens",
         )
-        force_max_thinking = params.pop(
-            "_force_max_thinking", self.FORCE_MAX_THINKING
-        )
+        depth, force_max_thinking = self._pop_thinking_settings(params)
         unsupported_params = sorted(
             key
             for key in self.UNSUPPORTED_RESPONSES_PARAMS
@@ -319,7 +359,9 @@ class DeepSeekProvider(LLMProvider):
         for private_key in self.API_MODE_PARAMS | {"thinking"}:
             params.pop(private_key, None)
 
-        instructions, input_items = convert_messages_to_responses(messages)
+        instructions, input_items = convert_messages_to_responses(
+            clean_cache_markers(messages, native=True)
+        )
         payload: dict[str, Any] = {
             "model": self.model,
             "input": input_items or "",
@@ -352,6 +394,10 @@ class DeepSeekProvider(LLMProvider):
             params["text"] = {**text_config, "format": output_format}
 
         reasoning_effort = params.pop("reasoning_effort", None)
+        if depth:
+            reasoning_effort = depth
+            if depth != "none":
+                params.pop("temperature", None)
         if reasoning_effort:
             reasoning_config = params.get("reasoning") or {}
             params["reasoning"] = {
@@ -429,16 +475,16 @@ class DeepSeekProvider(LLMProvider):
                     elif event_type == "response.completed":
                         terminal_seen = True
                         response_data = event.get("response") or event
-                        self._raise_for_response_status(response_data)
                         yield usage_stream_event(
                             parse_responses_result(response_data)
                         )
+                        self._raise_for_response_status(response_data)
                         break
                     elif event_type == "response.incomplete":
                         terminal_seen = True
-                        self._raise_for_response_status(
-                            event.get("response") or {"status": "incomplete"}
-                        )
+                        response_data = event.get("response") or {"status": "incomplete"}
+                        yield usage_stream_event(parse_responses_result(response_data))
+                        self._raise_for_response_status(response_data)
                     elif event_type in {
                         "response.failed",
                         "response.cancelled",
@@ -453,6 +499,7 @@ class DeepSeekProvider(LLMProvider):
                             ),
                             "error": event.get("error"),
                         }
+                        yield usage_stream_event(parse_responses_result(response_data))
                         self._raise_for_response_status(response_data)
         if not terminal_seen:
             raise LLMStreamProtocolError(

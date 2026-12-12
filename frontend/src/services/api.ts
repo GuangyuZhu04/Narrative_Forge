@@ -1,9 +1,11 @@
 import axios from 'axios'
+import { thinkingHeaders } from '@/features/writing/thinkingDepth'
 import type {
   ChapterPlanDetail,
   ChapterPlanSummary,
   NovelAgentChatTurnRequest,
   NovelAgentSessionMode,
+  NovelImportResult,
 } from '@/types'
 
 const api = axios.create({
@@ -25,7 +27,7 @@ export const projectApi = {
   get: (id: string) => api.get(`/projects/${id}`),
   create: (data: Record<string, unknown>) => api.post('/projects', data),
   importNovel: (file: File, projectName?: string) =>
-    api.post('/projects/import', file, {
+    api.post<unknown, NovelImportResult>('/projects/import', file, {
       params: {
         filename: file.name,
         project_name: projectName?.trim() || undefined,
@@ -33,7 +35,7 @@ export const projectApi = {
       headers: {
         'Content-Type': file.type || 'application/octet-stream',
       },
-      timeout: 300000,
+      timeout: /\.nwa$/i.test(file.name) ? 0 : 300000,
     }),
   update: (id: string, data: Record<string, unknown>) =>
     api.put(`/projects/${id}`, data),
@@ -56,26 +58,26 @@ export const outlineApi = {
     api.post(`/projects/${projectId}/outlines`, data),
   update: (projectId: string, outlineId: string, data: Record<string, unknown>) =>
     api.put(`/projects/${projectId}/outlines/${outlineId}`, data),
-  generate: (projectId: string, llmConfigId: string, params: Record<string, string>) =>
+  generate: (projectId: string, llmConfigId: string, params: Record<string, string>, thinkingDepth?: string) =>
     api.post(`/projects/${projectId}/outlines/generate`, {
       llm_config_id: llmConfigId,
       params,
-    }),
-  expandNode: (projectId: string, llmConfigId: string, nodeId: string, params: Record<string, unknown>) =>
+    }, { headers: thinkingHeaders(thinkingDepth) }),
+  expandNode: (projectId: string, llmConfigId: string, nodeId: string, params: Record<string, unknown>, thinkingDepth?: string) =>
     api.post(`/projects/${projectId}/outlines/nodes/${nodeId}/expand`, {
       llm_config_id: llmConfigId,
       params,
-    }, { timeout: 600000 }),
-  optimize: (projectId: string, llmConfigId: string, outlineId: string, direction?: string) =>
+    }, { timeout: 600000, headers: thinkingHeaders(thinkingDepth) }),
+  optimize: (projectId: string, llmConfigId: string, outlineId: string, direction?: string, thinkingDepth?: string) =>
     api.post(`/projects/${projectId}/outlines/${outlineId}/optimize`, {
       llm_config_id: llmConfigId,
       direction,
-    }),
-  structure: (projectId: string, llmConfigId: string, outlineId: string, params: Record<string, unknown>) =>
+    }, { headers: thinkingHeaders(thinkingDepth) }),
+  structure: (projectId: string, llmConfigId: string, outlineId: string, params: Record<string, unknown>, thinkingDepth?: string) =>
     api.post(`/projects/${projectId}/outlines/${outlineId}/structure`, {
       llm_config_id: llmConfigId,
       params,
-    }),
+    }, { headers: thinkingHeaders(thinkingDepth) }),
   addNode: (projectId: string, data: Record<string, unknown>) =>
     api.post(`/projects/${projectId}/outlines/nodes`, data),
   updateNode: (projectId: string, nodeId: string, data: Record<string, unknown>) =>
@@ -112,16 +114,16 @@ export const characterApi = {
     api.put(`/projects/${projectId}/characters/${id}/move`, {
       new_order: newOrder,
     }),
-  generateProfile: (projectId: string, llmConfigId: string, description: string) =>
+  generateProfile: (projectId: string, llmConfigId: string, description: string, thinkingDepth?: string) =>
     api.post(`/projects/${projectId}/characters/generate`, {
       llm_config_id: llmConfigId,
       description,
-    }),
-  importFromText: (projectId: string, llmConfigId: string, textContent: string) =>
+    }, { headers: thinkingHeaders(thinkingDepth) }),
+  importFromText: (projectId: string, llmConfigId: string, textContent: string, thinkingDepth?: string) =>
     api.post(`/projects/${projectId}/characters/import`, {
       llm_config_id: llmConfigId,
       text_content: textContent,
-    }),
+    }, { headers: thinkingHeaders(thinkingDepth) }),
   getRelationships: (projectId: string) =>
     api.get(`/projects/${projectId}/characters/relationships`),
   createRelationship: (projectId: string, data: Record<string, unknown>) =>
@@ -147,11 +149,11 @@ export const sceneApi = {
     api.put(`/projects/${projectId}/scenes/${id}/move`, {
       new_order: newOrder,
     }),
-  importFromText: (projectId: string, llmConfigId: string, textContent: string) =>
+  importFromText: (projectId: string, llmConfigId: string, textContent: string, thinkingDepth?: string) =>
     api.post(`/projects/${projectId}/scenes/import`, {
       llm_config_id: llmConfigId,
       text_content: textContent,
-    }),
+    }, { headers: thinkingHeaders(thinkingDepth) }),
 }
 
 export const chapterApi = {
@@ -181,46 +183,62 @@ export const chapterApi = {
     chapterId: string,
     action: string,
     selection?: string,
-    context?: string
+    context?: string,
+    options?: {
+      document_content?: string
+      instructions?: string
+      include_story_context?: boolean
+    },
+    thinkingDepth?: string
   ) =>
     api.post(`/projects/${projectId}/chapters/${chapterId}/ai-assist`, {
       llm_config_id: llmConfigId,
       action,
       selection,
       context,
-    }),
+      ...options,
+    }, { headers: thinkingHeaders(thinkingDepth) }),
   novelWrite: (
     projectId: string,
     llmConfigId: string,
     chapterId: string,
     styleRequirements?: string,
-    writeContext?: Record<string, unknown>
+    writeContext?: Record<string, unknown>,
+    prerequisiteChapterIds: string[] = [],
+    thinkingDepth?: string
   ) =>
     api.post(`/projects/${projectId}/chapters/${chapterId}/novel-write`, {
       llm_config_id: llmConfigId,
       style_requirements: styleRequirements || null,
       write_context: writeContext || null,
-    }),
+      prerequisite_chapter_ids: prerequisiteChapterIds,
+    }, { headers: thinkingHeaders(thinkingDepth) }),
   getNovelWriteContext: (
     projectId: string,
     chapterId: string,
-    styleRequirements?: string
+    styleRequirements?: string,
+    prerequisiteChapterIds: string[] = []
   ) =>
     api.post(`/projects/${projectId}/chapters/${chapterId}/novel-write-context`, {
       style_requirements: styleRequirements || null,
+      prerequisite_chapter_ids: prerequisiteChapterIds,
     }),
   summarizeNovelWritePreviousContext: (
     projectId: string,
     chapterId: string,
     llmConfigId: string,
-    styleRequirements?: string
+    styleRequirements?: string,
+    prerequisiteChapterIds: string[] = [],
+    thinkingDepth?: string
   ) =>
     api.post(
       `/projects/${projectId}/chapters/${chapterId}/novel-write-context/summary`,
       {
         llm_config_id: llmConfigId,
         style_requirements: styleRequirements || null,
-      }
+        prerequisite_chapter_ids: prerequisiteChapterIds,
+      },
+      { headers: thinkingHeaders(thinkingDepth) }
     ),
   polish: (
     projectId: string,
@@ -229,7 +247,8 @@ export const chapterApi = {
     chapterContent: string,
     polishSuggestions: string,
     includePreviousChapter = false,
-    includeNextChapter = false
+    includeNextChapter = false,
+    thinkingDepth?: string
   ) =>
     api.post(`/projects/${projectId}/chapters/${chapterId}/novel-polish`, {
       llm_config_id: llmConfigId,
@@ -237,13 +256,13 @@ export const chapterApi = {
       polish_suggestions: polishSuggestions,
       include_previous_chapter: includePreviousChapter,
       include_next_chapter: includeNextChapter,
-    }),
+    }, { headers: thinkingHeaders(thinkingDepth) }),
 }
 
 export const novelAgentApi = {
-  write: (projectId: string, data: Record<string, unknown>) =>
+  write: (projectId: string, data: Record<string, unknown>, thinkingDepth?: string) =>
     api.post(`/projects/${projectId}/novel-agent/write`, data, {
-      timeout: 900000,
+      timeout: 900000, headers: thinkingHeaders(thinkingDepth),
     }),
   listSessions: (projectId: string, mode: NovelAgentSessionMode) =>
     api.get(`/projects/${projectId}/novel-agent/sessions`, {
@@ -281,11 +300,12 @@ export const novelAgentApi = {
   chatTurnStream: (
     projectId: string,
     data: NovelAgentChatTurnRequest,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    thinkingDepth?: string
   ) =>
     fetch(`/api/v1/projects/${projectId}/novel-agent/chat-turn-stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...thinkingHeaders(thinkingDepth), 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
       signal,
     }),
@@ -306,39 +326,48 @@ export const discussionApi = {
     projectId: string,
     sessionId: string,
     llmConfigId: string,
-    content: string
+    content: string,
+    thinkingDepth?: string
   ) =>
     api.post(`/projects/${projectId}/discussions/${sessionId}/messages`, {
       llm_config_id: llmConfigId,
       content,
-    }),
+    }, { headers: thinkingHeaders(thinkingDepth) }),
 }
 
 export const analysisApi = {
   getChapters: (projectId: string) =>
     api.get(`/projects/${projectId}/analysis/chapters`),
+  getReferenceContext: (projectId: string, chapterId: string) =>
+    api.get(`/projects/${projectId}/analysis/chapters/${chapterId}/context`),
   analyze: (
     projectId: string,
     llmConfigId: string,
     chapterId: string,
-    dimensions: string[]
+    dimensions: string[],
+    referenceChapterIds?: string[],
+    thinkingDepth?: string
   ) =>
     api.post(`/projects/${projectId}/analysis/consistency`, {
       llm_config_id: llmConfigId,
       chapter_id: chapterId,
       dimensions,
-    }),
+      reference_chapter_ids: referenceChapterIds,
+    }, { headers: thinkingHeaders(thinkingDepth), timeout: 600000 }),
   streamAnalyze: (
     projectId: string,
     llmConfigId: string,
     chapterId: string,
-    dimensions: string[]
+    dimensions: string[],
+    referenceChapterIds?: string[],
+    thinkingDepth?: string
   ) =>
     api.post(`/projects/${projectId}/analysis/consistency/stream`, {
       llm_config_id: llmConfigId,
       chapter_id: chapterId,
       dimensions,
-    }),
+      reference_chapter_ids: referenceChapterIds,
+    }, { headers: thinkingHeaders(thinkingDepth) }),
   getReports: (projectId: string, chapterId?: string) =>
     api.get(`/projects/${projectId}/analysis/reports`, {
       params: { chapter_id: chapterId },
@@ -348,6 +377,13 @@ export const analysisApi = {
 }
 
 export const llmConfigApi = {
+  thinkingLevels: (provider: string, modelName: string, baseUrl: string) =>
+    api.post<unknown, { levels: string[] }>('/llm-configs/thinking-levels', {
+      provider, model_name: modelName, base_url: baseUrl,
+    }),
+  discoverThinkingLevels: (id: string) =>
+    api.get<unknown, { levels: string[] }>(`/llm-configs/${id}/thinking-levels`),
+  usage: () => api.get('/llm-configs/usage'),
   list: () => api.get('/llm-configs'),
   get: (id: string) => api.get(`/llm-configs/${id}`),
   create: (data: Record<string, unknown>) => api.post('/llm-configs', data),
@@ -415,15 +451,26 @@ export interface PlatformExportPayload {
 }
 
 export const exportApi = {
+  errorMessage: async (error: unknown): Promise<string> => {
+    if (!axios.isAxiosError(error)) return error instanceof Error ? error.message : '导出失败，请重试。'
+    const data = error.response?.data
+    if (data instanceof Blob) {
+      try {
+        const { detail } = JSON.parse(await data.text())
+        if (typeof detail === 'string') return detail
+      } catch { /* A proxy can return a non-JSON error page. */ }
+    }
+    return typeof data?.detail === 'string' ? data.detail : '导出失败，请检查服务连接后重试。'
+  },
   exportProject: (
     projectId: string,
     format: string,
     options?: Record<string, unknown>
   ) =>
-    api.post(
+    api.post<unknown, Blob>(
       `/projects/${projectId}/export`,
       { format, options },
-      { responseType: 'blob' }
+      { responseType: 'blob', timeout: format === 'nwa' ? 0 : undefined }
     ),
   exportToPlatform: (
     projectId: string,
@@ -448,16 +495,16 @@ export const audiobookApi = {
     api.patch(`/projects/${projectId}/audiobook/config/character-voices`, {
       character_voices: characterVoices,
     }),
-  parseDocs: (projectId: string, llmConfigId: string, apiDocumentation: string) =>
+  parseDocs: (projectId: string, llmConfigId: string, apiDocumentation: string, thinkingDepth?: string) =>
     api.post(`/projects/${projectId}/audiobook/config/parse-docs`, {
       llm_config_id: llmConfigId,
       api_documentation: apiDocumentation,
-    }, { timeout: 600000 }),
-  preview: (projectId: string, text: string, voice?: string) =>
+    }, { timeout: 600000, headers: thinkingHeaders(thinkingDepth) }),
+  preview: (projectId: string, text: string, voice?: string, signal?: AbortSignal) =>
     api.post(
       `/projects/${projectId}/audiobook/preview`,
       { text, voice: voice || null },
-      { responseType: 'blob', timeout: 600000 }
+      { responseType: 'blob', timeout: 600000, signal }
     ),
   queryVoices: (projectId: string, voiceType: string) =>
     api.post(`/projects/${projectId}/audiobook/voices/query`, {
@@ -486,19 +533,20 @@ export const audiobookApi = {
     }),
   getScopes: (projectId: string) =>
     api.get(`/projects/${projectId}/audiobook/scopes`),
-  listJobs: (projectId: string) =>
-    api.get(`/projects/${projectId}/audiobook/jobs`),
+  listJobs: (projectId: string, signal?: AbortSignal) =>
+    api.get(`/projects/${projectId}/audiobook/jobs`, { signal }),
   createJob: (
     projectId: string,
     scopeType: string,
     scopeId: string | null,
-    llmConfigId: string
+    llmConfigId: string,
+    thinkingDepth?: string
   ) =>
     api.post(`/projects/${projectId}/audiobook/jobs`, {
       scope_type: scopeType,
       scope_id: scopeId || null,
       llm_config_id: llmConfigId,
-    }),
+    }, { headers: thinkingHeaders(thinkingDepth) }),
   cancelJob: (projectId: string, jobId: string) =>
     api.post(`/projects/${projectId}/audiobook/jobs/${jobId}/cancel`),
   deleteJob: (projectId: string, jobId: string) =>

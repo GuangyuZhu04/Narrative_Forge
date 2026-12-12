@@ -2,7 +2,12 @@ import React, { useEffect, useState } from 'react'
 import { useLocation, useParams } from 'react-router-dom'
 import { analysisApi, getActiveLLMConfigId } from '@/services/api'
 import { Button } from '@/components/ui/Button'
+import { ThinkingDepthSelect } from '@/components/ThinkingDepthSelect'
+import { useThinkingDepth } from '@/features/writing/useThinkingDepth'
 import { Shield, AlertTriangle, CheckCircle } from 'lucide-react'
+import { isAxiosError } from 'axios'
+import { PrerequisiteChapterPicker, type PrerequisiteChapter } from '@/modules/novel/PrerequisiteChapterPicker'
+import type { ChapterGenerationContext, ChapterReferenceSnapshot, ConsistencyAnalysisContext } from '@/types'
 
 interface ReportItem {
   id: string
@@ -15,7 +20,36 @@ interface ReportItem {
   suggestions: unknown[] | null
   score: number | null
   created_at: string
+  analysis_context: ConsistencyAnalysisContext | null
 }
+
+interface ReferenceContext {
+  chapter_id: string
+  generation_context: ChapterGenerationContext | null
+  reference_chapters: PrerequisiteChapter[]
+  reference_chapter_ids: string[]
+  unavailable_generation_chapters: Array<ChapterReferenceSnapshot & { reason: string }>
+}
+
+const chapterNames = (chapters: ChapterReferenceSnapshot[]) => chapters.map((chapter) =>
+  chapter.volume_title ? `${chapter.volume_title} / ${chapter.title}` : chapter.title
+).join('、')
+
+const GenerationRecord = ({ record }: { record: ChapterGenerationContext | null }) => (
+  <div className="space-y-1 text-xs leading-relaxed text-gray-600">
+    <p className="font-medium">生成时选中的章节</p>
+    {record ? (
+      <>
+        <p>{record.prerequisite_chapters.length ? chapterNames(record.prerequisite_chapters) : '生成时未选择前置章节'}</p>
+        <p className="text-gray-400">最近一次 AI 生成：{new Date(record.generated_at).toLocaleString()}</p>
+      </>
+    ) : <p>暂无生成参考记录；旧章节或尚未通过 AI 编写生成的章节可手动选择参考。</p>}
+  </div>
+)
+
+const requestError = (error: unknown, fallback: string) =>
+  isAxiosError(error) && typeof error.response?.data?.detail === 'string'
+    ? error.response.data.detail : fallback
 
 interface ChapterItem {
   id: string
@@ -77,12 +111,20 @@ const formatUnknownItem = (value: unknown): string => {
 }
 
 export const ConsistencyReport: React.FC = () => {
+  const depth = useThinkingDepth()
   const { projectId } = useParams<{ projectId: string }>()
   const location = useLocation()
   const [reports, setReports] = useState<ReportItem[]>([])
   const [chapters, setChapters] = useState<ChapterItem[]>([])
   const [selectedChapter, setSelectedChapter] = useState<string>('')
   const [analyzing, setAnalyzing] = useState(false)
+  const [referenceContext, setReferenceContext] = useState<ReferenceContext | null>(null)
+  const [selectedReferenceIds, setSelectedReferenceIds] = useState<string[]>([])
+  const [contextLoadedFor, setContextLoadedFor] = useState('')
+  const [contextRevision, setContextRevision] = useState(0)
+  const [error, setError] = useState('')
+  const contextKey = `${projectId}:${selectedChapter}:${contextRevision}`
+  const contextLoading = !!selectedChapter && contextLoadedFor !== contextKey
   const isActive = projectId
     ? location.pathname === `/projects/${projectId}/consistency`
     : false
@@ -116,7 +158,9 @@ export const ConsistencyReport: React.FC = () => {
       }
     }
 
-    void loadChapters()
+    void loadChapters().catch(() => {
+      if (!cancelled) setError('加载章节失败，请重试')
+    })
     return () => {
       cancelled = true
     }
@@ -136,19 +180,48 @@ export const ConsistencyReport: React.FC = () => {
       }
     }
 
-    void loadReports()
+    void loadReports().catch(() => {
+      if (!cancelled) setError('加载分析报告失败，请重试')
+    })
     return () => {
       cancelled = true
     }
   }, [projectId, selectedChapter, isActive])
 
+  useEffect(() => {
+    if (!projectId || !selectedChapter || !isActive) return
+    let cancelled = false
+    void analysisApi.getReferenceContext(projectId, selectedChapter).then((result) => {
+      if (cancelled) return
+      setError('')
+      const context = result as unknown as ReferenceContext
+      setReferenceContext(context)
+      setSelectedReferenceIds(context.reference_chapter_ids)
+    }).catch((error: unknown) => {
+      if (!cancelled) {
+        setReferenceContext(null)
+        setError(requestError(error, '加载参考章节失败，请刷新重试'))
+      }
+    }).finally(() => {
+      if (!cancelled) setContextLoadedFor(contextKey)
+    })
+    return () => { cancelled = true }
+  }, [projectId, selectedChapter, isActive, contextKey])
+
   const handleAnalyze = async () => {
-    const cfgId = await getActiveLLMConfigId()
-    if (!cfgId || !projectId || !selectedChapter) return
+    if (!projectId || !selectedChapter || referenceContext?.chapter_id !== selectedChapter) return
     setAnalyzing(true)
+    setError('')
     try {
-      await analysisApi.analyze(projectId, cfgId, selectedChapter, ANALYSIS_DIMENSIONS)
+      const cfgId = await getActiveLLMConfigId()
+      if (!cfgId) {
+        setError('请先配置并启用 LLM')
+        return
+      }
+      await analysisApi.analyze(projectId, cfgId, selectedChapter, ANALYSIS_DIMENSIONS, selectedReferenceIds, depth.value)
       await fetchReports()
+    } catch (error) {
+      setError(requestError(error, '一致性分析失败，请稍后重试'))
     } finally {
       setAnalyzing(false)
     }
@@ -164,13 +237,20 @@ export const ConsistencyReport: React.FC = () => {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between border-b p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b p-4">
         <h2 className="text-lg font-semibold">一致性分析</h2>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <select
-            className="rounded-md border px-3 py-1.5 text-sm"
+            className="min-w-32 max-w-full rounded-md border px-3 py-1.5 text-sm"
             value={selectedChapter}
-            onChange={(e) => setSelectedChapter(e.target.value)}
+            aria-label="待分析章节"
+            disabled={analyzing}
+            onChange={(e) => {
+              setSelectedChapter(e.target.value)
+              setReferenceContext(null)
+              setSelectedReferenceIds([])
+              setError('')
+            }}
           >
             <option value="">全部章节</option>
             {chapters.map((c) => (
@@ -179,10 +259,11 @@ export const ConsistencyReport: React.FC = () => {
               </option>
             ))}
           </select>
+          <ThinkingDepthSelect depth={depth} disabled={analyzing} />
           <Button
             size="sm"
             onClick={handleAnalyze}
-            disabled={analyzing || !selectedChapter}
+            disabled={analyzing || !selectedChapter || contextLoading || referenceContext?.chapter_id !== selectedChapter}
           >
             <Shield className="mr-1 h-4 w-4" />
             {analyzing ? '分析中...' : '执行分析'}
@@ -190,6 +271,44 @@ export const ConsistencyReport: React.FC = () => {
         </div>
       </div>
       <div className="flex-1 overflow-auto p-4">
+        {error && <p role="alert" className="mb-4 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+        {selectedChapter && (
+          <section className="mb-4 space-y-3 rounded-lg border bg-white p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-medium">本次分析的参考范围</h3>
+              <Button size="sm" variant="outline" disabled={analyzing || contextLoading} onClick={() => setContextRevision((value) => value + 1)}>
+                刷新参考章节
+              </Button>
+            </div>
+            {contextLoading ? <p className="text-sm text-gray-500">加载参考章节中...</p> : referenceContext?.chapter_id === selectedChapter && (
+              <>
+                <GenerationRecord record={referenceContext.generation_context} />
+                {referenceContext.unavailable_generation_chapters.length > 0 && (
+                  <p className="text-xs leading-relaxed text-amber-700">
+                    以下生成参考已删除、不在当前目录或暂无正文，本次未自动加入：{chapterNames(referenceContext.unavailable_generation_chapters)}
+                  </p>
+                )}
+                <PrerequisiteChapterPicker
+                  key={selectedChapter}
+                  title="分析参考章节（可多选）"
+                  description="默认勾选生成时使用的前置章节，可追加跨卷或后续章节，最多 50 章。分析会读取最新已保存正文，长文保留开头和结尾摘录；系统仍会检查相邻章节。"
+                  emptyMessage="暂无其他可选章节，将使用当前章节及已有自动上下文进行分析。"
+                  searchLabel="搜索分析参考章节"
+                  chapters={referenceContext.reference_chapters.map((chapter) => ({
+                    ...chapter,
+                    badge: referenceContext.generation_context?.prerequisite_chapters.some((item) => item.id === chapter.id) ? '生成时选中' : undefined,
+                  }))}
+                  selectedIds={selectedReferenceIds}
+                  onChange={setSelectedReferenceIds}
+                  disabled={analyzing}
+                />
+                <Button size="sm" variant="outline" disabled={analyzing} onClick={() => setSelectedReferenceIds(referenceContext.reference_chapter_ids)}>
+                  恢复生成时的选择
+                </Button>
+              </>
+            )}
+          </section>
+        )}
         {reports.length === 0 ? (
           <div className="text-center text-gray-500">
             暂无分析报告，请选择章节执行一致性分析
@@ -223,7 +342,24 @@ export const ConsistencyReport: React.FC = () => {
                     章节：{r.chapter_title || chapters.find((c) => c.id === r.chapter_id)?.title || '未知章节'}
                   </p>
 
-                  {issues.length > 0 ? (
+                  {r.analysis_context ? (
+                    <details className="mt-3 rounded border bg-gray-50 p-3 text-xs text-gray-600">
+                      <summary className="cursor-pointer font-medium">本次分析参考记录</summary>
+                      <div className="mt-2 space-y-2 break-words">
+                        <GenerationRecord record={r.analysis_context.generation_context} />
+                        <p>分析所选章节：{chapterNames(r.analysis_context.reference_chapters) || '未额外选择'}</p>
+                        <p>本次追加章节：{chapterNames(r.analysis_context.reference_chapters.filter((item) => item.origin === 'additional')) || '无'}</p>
+                        <p>自动参考章节：{chapterNames(r.analysis_context.automatic_chapters) || '无'}</p>
+                        {r.analysis_context.unavailable_generation_chapters.length > 0 && (
+                          <p className="text-amber-700">未能读取的生成参考：{chapterNames(r.analysis_context.unavailable_generation_chapters)}</p>
+                        )}
+                      </div>
+                    </details>
+                  ) : <p className="mt-2 text-xs text-gray-400">此历史报告未记录参考范围</p>}
+
+                  {r.status !== 'completed' ? (
+                    <p className="mt-3 text-sm text-amber-700">本次分析未完成，请重试。</p>
+                  ) : issues.length > 0 ? (
                     <div className="mt-3 space-y-2">
                       <p className="text-sm font-medium text-red-600">
                         发现 {issues.length} 个问题

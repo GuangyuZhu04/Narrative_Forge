@@ -6,7 +6,17 @@ import {
   type PlatformExportTarget,
 } from '@/services/api'
 import { Button } from '@/components/ui/Button'
+import { useProjectStore } from '@/stores/projectStore'
+import { archiveFilename, collectProjectState } from '@/modules/project/projectArchive'
+import { waitForChapterWrites } from '@/modules/chapter/chapterSynchronization'
 import { Copy, Download, ExternalLink, Send } from 'lucide-react'
+
+const formats = [
+  { value: 'txt', label: '纯文本 (TXT)' },
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'docx', label: 'Word (DOCX)' },
+  { value: 'nwa', label: '完整项目备份 (NWA)' },
+]
 
 const platformOptions: {
   platform: PlatformExportTarget
@@ -44,8 +54,10 @@ async function copyText(text: string) {
 
 export const ExportPanel: React.FC = () => {
   const { projectId } = useParams<{ projectId: string }>()
+  const projectName = useProjectStore(state => state.currentProject?.id === projectId ? state.currentProject?.name : '')
   const [format, setFormat] = useState('txt')
   const [exporting, setExporting] = useState(false)
+  const [exportNotice, setExportNotice] = useState('')
   const [platformExporting, setPlatformExporting] =
     useState<PlatformExportTarget | null>(null)
   const [platformNotice, setPlatformNotice] = useState<{
@@ -56,16 +68,27 @@ export const ExportPanel: React.FC = () => {
     useState<PlatformExportPayload | null>(null)
 
   const handleExport = async () => {
-    if (!projectId) return
+    if (!projectId || exporting) return
     setExporting(true)
+    setExportNotice('')
     try {
-      const blob = await exportApi.exportProject(projectId, format) as unknown as Blob
+      let options
+      if (format === 'nwa') {
+        await waitForChapterWrites(projectId)
+        try { options = { client_state: collectProjectState(projectId) } }
+        catch { throw new Error('无法读取本机书签和草稿，请检查存储后重新导出。') }
+      }
+      const blob = await exportApi.exportProject(projectId, format, options)
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `novel.${format}`
+      a.download = format === 'nwa' ? archiveFilename(projectName || '') : `novel.${format}`
+      document.body.appendChild(a)
       a.click()
-      window.URL.revokeObjectURL(url)
+      a.remove()
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000)
+    } catch (error) {
+      setExportNotice(await exportApi.errorMessage(error))
     } finally {
       setExporting(false)
     }
@@ -156,27 +179,24 @@ export const ExportPanel: React.FC = () => {
             <label className="mb-2 block text-sm font-medium text-gray-700">
               导出格式
             </label>
-            <div className="flex gap-4">
-              {['txt', 'markdown', 'docx'].map((f) => (
-                <label key={f} className="flex items-center gap-2">
+            <div className="flex flex-wrap gap-4">
+              {formats.map(({ value, label }) => (
+                <label key={value} className="flex items-center gap-2">
                   <input
                     type="radio"
                     name="format"
-                    value={f}
-                    checked={format === f}
-                    onChange={() => setFormat(f)}
+                    value={value}
+                    checked={format === value}
+                    disabled={exporting}
+                    onChange={() => setFormat(value)}
                   />
-                  <span className="text-sm">
-                    {f === 'txt'
-                      ? '纯文本 (TXT)'
-                      : f === 'markdown'
-                        ? 'Markdown'
-                        : 'Word (DOCX)'}
-                  </span>
+                  <span className="text-sm">{label}</span>
                 </label>
               ))}
             </div>
+            {format === 'nwa' && <p className="mt-2 text-sm text-gray-600">可在书架导入此文件，恢复书稿、创作资料、会话和附件。</p>}
           </div>
+          {exportNotice && <p role="alert" className="text-sm text-red-700">{exportNotice}</p>}
           <Button
             className="w-full"
             onClick={handleExport}

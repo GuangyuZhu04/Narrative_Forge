@@ -15,22 +15,20 @@ export const SystemPromptSettings: React.FC = () => {
   const [message, setMessage] = useState('')
 
   useEffect(() => {
-    loadSettings()
-  }, [])
-
-  const loadSettings = async () => {
-    setLoading(true)
-    try {
-      const result = (await systemSettingsApi.listPrompts()) as unknown as PromptResponse
-      const data = result.data || []
+    let cancelled = false
+    void systemSettingsApi.listPrompts().then(result => {
+      if (cancelled) return
+      const data = (result as unknown as PromptResponse).data || []
       setSettings(data)
-      const nextSelectedKey = selectedKey || data[0]?.key || null
-      setSelectedKey(nextSelectedKey)
-      setDraft(data.find((item) => item.key === nextSelectedKey)?.value || '')
-    } finally {
-      setLoading(false)
-    }
-  }
+      setSelectedKey(data[0]?.key ?? null)
+      setDraft(data[0]?.value ?? '')
+    }).catch(() => {
+      if (!cancelled) setMessage('系统提示词加载失败，请重新打开设置。')
+    }).finally(() => {
+      if (!cancelled) setLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [])
 
   const grouped = useMemo(() => {
     return settings.reduce<Record<string, SystemPromptSetting[]>>((acc, item) => {
@@ -87,6 +85,10 @@ export const SystemPromptSettings: React.FC = () => {
     } finally {
       setSaving(false)
     }
+  }
+
+  if (!loading && !selected && message) {
+    return <p role="alert" className="text-sm text-red-600">{message}</p>
   }
 
   if (loading) {

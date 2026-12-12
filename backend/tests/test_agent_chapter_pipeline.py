@@ -8,8 +8,12 @@ from app.llm.contracts import LLMResult
 from app.models.chapter import Chapter
 from app.models.llm_config import LLMConfig
 from app.models.project import Project
-from app.services.agent_chapter_pipeline_service import AgentChapterPipelineService
+from app.services.agent_chapter_pipeline_service import (
+    AgentChapterPipelineError,
+    AgentChapterPipelineService,
+)
 from app.services.novel_agent_continue_service import NovelAgentContinueService
+from app.services.novel_agent_chat_service import NovelAgentChatService
 from app.services.novel_agent_service import NovelAgentService
 
 
@@ -74,6 +78,74 @@ class FakeDB:
 
     async def commit(self):
         self.commit_count += 1
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    [
+        ("summary", {"text": "不是字符串"}),
+        ("summary", "  "),
+        ("confirmed_facts", "角色发现密信"),
+        ("relationship_changes", {}),
+        ("open_threads", None),
+        ("opened_threads", False),
+        ("resolved_threads", "秘密已揭露"),
+        ("foreshadowing_updates", 1),
+        ("character_states", []),
+        ("object_states", "密信归主角"),
+        ("story_clock", None),
+    ],
+)
+def test_story_state_rejects_malformed_fields(field, invalid_value):
+    delta = {**_story_delta("本章"), field: invalid_value}
+
+    with pytest.raises(AgentChapterPipelineError):
+        AgentChapterPipelineService.normalize_story_state_delta(delta)
+
+
+def test_story_state_defaults_omitted_fields_without_mutating_response():
+    source = {"summary": "  主角收到密信  ", "character_states": {"主角": {"位置": "码头"}}}
+    snapshot = deepcopy(source)
+
+    normalized = AgentChapterPipelineService.normalize_story_state_delta(source)
+
+    assert normalized["summary"] == "主角收到密信"
+    assert normalized["confirmed_facts"] == []
+    assert normalized["object_states"] == {}
+    normalized["character_states"]["主角"]["位置"] = "客栈"
+    assert source == snapshot
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("workflow", ["shared", "chat"])
+async def test_extractors_reject_malformed_state_before_it_can_be_defaulted(
+    monkeypatch, workflow,
+):
+    malformed = {**_story_delta("本章"), "confirmed_facts": "应为数组"}
+    chapter = SimpleNamespace(id="chapter-1", title="第一章")
+
+    if workflow == "chat":
+        service = NovelAgentChatService()
+
+        async def fake_request(*_args, **_kwargs):
+            return malformed
+
+        monkeypatch.setattr(service, "_request_json", fake_request)
+        extract = service._extract_story_state
+    else:
+        service = AgentChapterPipelineService()
+
+        async def fake_chat(*_args, **_kwargs):
+            return json.dumps(malformed, ensure_ascii=False)
+
+        monkeypatch.setattr(
+            "app.services.agent_chapter_pipeline_service.llm_orchestrator.chat",
+            fake_chat,
+        )
+        extract = service.extract_story_state
+
+    with pytest.raises(AgentChapterPipelineError, match="confirmed_facts"):
+        await extract(FakeDB(), "config-1", _state(), chapter, "第一章正文")
 
 
 @pytest.mark.anyio
@@ -208,7 +280,10 @@ async def test_extract_story_state_prefers_uuid_contract_for_duplicate_titles(
 
 
 @pytest.mark.anyio
-async def test_rewrite_clears_stale_delta_before_failed_extraction(monkeypatch):
+@pytest.mark.parametrize("malformed_response", [False, True])
+async def test_rewrite_clears_stale_delta_before_failed_extraction(
+    monkeypatch, malformed_response,
+):
     service = AgentChapterPipelineService()
     chapter = SimpleNamespace(
         id="chapter-2",
@@ -252,6 +327,8 @@ async def test_rewrite_clears_stale_delta_before_failed_extraction(monkeypatch):
 
     async def failed_extract(*_args, **_kwargs):
         call_order.append("extract")
+        if malformed_response:
+            return {**_story_delta("第二章新版"), "character_states": "错误的模型字段类型"}
         raise RuntimeError("状态提取失败")
 
     monkeypatch.setattr(

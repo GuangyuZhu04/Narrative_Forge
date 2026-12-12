@@ -19,6 +19,7 @@ RESPONSES_ITEM_TYPES = {
     "function_call_output",
     "reasoning",
     "web_search_call",
+    "configuration_update",
 }
 
 
@@ -100,11 +101,11 @@ def normalize_responses_tools(tools: list[dict[str, Any]] | None) -> list[dict[s
         function = tool.pop("function") or {}
         normalized.append(
             {
-                "type": "function",
+                **tool,
                 **{
                     key: value
                     for key, value in function.items()
-                    if key in {"name", "description", "parameters", "strict"}
+                    if key in {"name", "description", "parameters", "strict", "async"}
                     and value is not None
                 },
             }
@@ -215,11 +216,22 @@ def parse_responses_usage(usage: dict[str, Any]) -> LLMUsage:
     cached_tokens = _integer(input_details.get("cached_tokens"))
     cached_tokens = cached_tokens or _integer(usage.get("prompt_cache_hit_tokens"))
     cached_tokens = cached_tokens or _integer(usage.get("cached_tokens"))
+    write_details = input_details.get("cache_write_tokens_details") or {}
     return LLMUsage(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        usage_available=(
+            any(key in usage for key in ("input_tokens", "prompt_tokens"))
+            and any(key in usage for key in ("output_tokens", "completion_tokens"))
+        ),
         total_tokens=_integer(usage.get("total_tokens")),
         cached_input_tokens=cached_tokens,
+        cache_usage_available=any(
+            key in input_details for key in ("cached_tokens", "cache_write_tokens")
+        ) or any(key in usage for key in ("prompt_cache_hit_tokens", "cached_tokens")),
+        cache_write_tokens=_integer(input_details.get("cache_write_tokens")),
+        cache_write_30m_tokens=_integer(write_details.get("ttl_30m_tokens")),
+        cache_write_12h_tokens=_integer(write_details.get("ttl_12h_tokens")),
         reasoning_tokens=(
             _integer(output_details.get("reasoning_tokens"))
             or _integer(usage.get("reasoning_tokens"))

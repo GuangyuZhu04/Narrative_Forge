@@ -1,3 +1,8 @@
+import { ThinkingDepthSelect } from '@/components/ThinkingDepthSelect'
+import { thinkingHeaders } from '@/features/writing/thinkingDepth'
+import { useAgentThinkingDepth } from '@/features/writing/useThinkingDepth'
+import { readJsonSse } from '@/utils/jsonSse'
+import { usePageStreams } from '@/utils/usePageStreams'
 import React, { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import {
@@ -37,6 +42,7 @@ type ContinueStreamEvent =
 
 export const AgentContinue: React.FC = () => {
   const { projectId = '' } = useParams<{ projectId: string }>()
+  const pageStreams = usePageStreams()
   const [instruction, setInstruction] = useState('')
   const [styleRequirements, setStyleRequirements] = useState('')
   const [maxActions, setMaxActions] = useState('10')
@@ -59,6 +65,7 @@ export const AgentContinue: React.FC = () => {
   )
   const projectSession =
     activeSession?.project_id === projectId ? activeSession : null
+  const { depth, executionDepth } = useAgentThinkingDepth(projectSession?.request_payload?.llm_config_id)
   const importedInstructionDraft =
     agentInputDraft &&
     agentInputDraft.projectId === projectId &&
@@ -190,7 +197,8 @@ export const AgentContinue: React.FC = () => {
         `/api/v1/projects/${projectId}/novel-agent/continue-stream`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          signal: pageStreams.current?.signal,
+          headers: { ...thinkingHeaders(depth.value), 'Content-Type': 'application/json' },
           body: JSON.stringify({
             session_id: projectSession?.id || null,
             llm_config_id: llmConfigId,
@@ -207,19 +215,11 @@ export const AgentContinue: React.FC = () => {
         throw new Error(payload?.detail || `Agent 请求失败（${response.status}）`)
       }
       streamStarted = true
-      const reader = response.body?.getReader()
-      if (!reader) throw new Error('Agent 响应不可读取')
-      const decoder = new TextDecoder()
-      let buffer = ''
       let streamDone = false
       let confirmationReceived = false
 
-      const handleSseLine = (rawLine: string) => {
-        const line = rawLine.trimEnd()
-        if (!line.startsWith('data: ')) return
-        const data = line.slice(6)
-        if (!data || data === '{}') return
-        const streamEvent = JSON.parse(data) as ContinueStreamEvent
+      await readJsonSse(response, (event) => {
+        const streamEvent = event as ContinueStreamEvent
         if (streamEvent.type === 'session') {
           runSessionId = streamEvent.session.id
           setActiveSession(streamEvent.session)
@@ -264,18 +264,7 @@ export const AgentContinue: React.FC = () => {
         } else if (streamEvent.type === 'error') {
           throw new Error(streamEvent.error || 'Agent 续写改编失败')
         }
-      }
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-        for (const line of lines) handleSseLine(line)
-      }
-      buffer += decoder.decode()
-      if (buffer.trim()) handleSseLine(buffer)
+      })
       if (!streamDone || !confirmationReceived) {
         throw new Error('Agent 续写改编计划生成流程未正常结束')
       }
@@ -285,6 +274,7 @@ export const AgentContinue: React.FC = () => {
         clearAgentInputDraft(importedInstructionDraft.id)
       }
     } catch (caught) {
+      if (pageStreams.current?.signal.aborted) return
       const message = caught instanceof Error ? caught.message : 'Agent 续写改编失败'
       if (streamStarted && runSessionId) {
         try {
@@ -323,7 +313,8 @@ export const AgentContinue: React.FC = () => {
         `/api/v1/projects/${projectId}/novel-agent/continue-execute-stream`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          signal: pageStreams.current?.signal,
+          headers: { ...thinkingHeaders(executionDepth.value), 'Content-Type': 'application/json' },
           body: JSON.stringify({ session_id: projectSession.id }),
         }
       )
@@ -336,19 +327,11 @@ export const AgentContinue: React.FC = () => {
         )
       }
       streamStarted = true
-      const reader = response.body?.getReader()
-      if (!reader) throw new Error('Agent 执行响应不可读取')
-      const decoder = new TextDecoder()
-      let buffer = ''
       let streamDone = false
       let finalResult: NovelAgentContinueResult | null = null
 
-      const handleSseLine = (rawLine: string) => {
-        const line = rawLine.trimEnd()
-        if (!line.startsWith('data: ')) return
-        const data = line.slice(6)
-        if (!data || data === '{}') return
-        const streamEvent = JSON.parse(data) as ContinueStreamEvent
+      await readJsonSse(response, (event) => {
+        const streamEvent = event as ContinueStreamEvent
         if (streamEvent.type === 'session') {
           setActiveSession(streamEvent.session)
           setSessions((current) =>
@@ -382,18 +365,7 @@ export const AgentContinue: React.FC = () => {
         } else if (streamEvent.type === 'error') {
           throw new Error(streamEvent.error || 'Agent 续写改编执行失败')
         }
-      }
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-        for (const line of lines) handleSseLine(line)
-      }
-      buffer += decoder.decode()
-      if (buffer.trim()) handleSseLine(buffer)
+      })
 
       const completedResult = finalResult as NovelAgentContinueResult | null
       if (!streamDone || !completedResult) {
@@ -406,6 +378,7 @@ export const AgentContinue: React.FC = () => {
         }),
       ])
     } catch (caught) {
+      if (pageStreams.current?.signal.aborted) return
       const message =
         caught instanceof Error ? caught.message : 'Agent 续写改编执行失败'
       if (streamStarted) {
@@ -530,6 +503,7 @@ export const AgentContinue: React.FC = () => {
                   {error}
                 </div>
               )}
+              <ThinkingDepthSelect depth={depth} disabled={loading} />
               <Button
                 type="submit"
                 disabled={loading || !effectiveInstruction.trim()}
@@ -638,19 +612,22 @@ export const AgentContinue: React.FC = () => {
                   ))}
                 </div>
                 {projectSession?.status === 'awaiting_confirmation' && (
-                  <Button
-                    type="button"
-                    onClick={() => void handleConfirmExecution()}
-                    disabled={loading}
-                    className="mt-3 w-full gap-2"
-                  >
-                    {loading ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-4 w-4" />
-                    )}
-                    确认 Plan 并开始执行
-                  </Button>
+                  <div className="mt-3">
+                    <ThinkingDepthSelect depth={executionDepth} disabled={loading} />
+                    <Button
+                      type="button"
+                      onClick={() => void handleConfirmExecution()}
+                      disabled={loading}
+                      className="mt-3 w-full gap-2"
+                    >
+                      {loading ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-4 w-4" />
+                      )}
+                      确认 Plan 并开始执行
+                    </Button>
+                  </div>
                 )}
               </div>
             )}

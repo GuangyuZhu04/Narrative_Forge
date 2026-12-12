@@ -16,6 +16,8 @@ import {
 } from 'lucide-react'
 import { getActiveLLMConfigId, sceneApi } from '@/services/api'
 import { Button } from '@/components/ui/Button'
+import { ThinkingDepthSelect } from '@/components/ThinkingDepthSelect'
+import { useThinkingDepth } from '@/features/writing/useThinkingDepth'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import type { Scene as SceneItem } from '@/types'
@@ -74,6 +76,7 @@ const formToSceneData = (form: typeof emptyForm) => ({
 })
 
 export const SceneManager: React.FC = () => {
+  const depth = useThinkingDepth()
   const { projectId } = useParams<{ projectId: string }>()
   const [scenes, setScenes] = useState<SceneItem[]>([])
   const [showCreate, setShowCreate] = useState(false)
@@ -173,7 +176,8 @@ export const SceneManager: React.FC = () => {
       const result = (await sceneApi.importFromText(
         projectId,
         cfgId,
-        importText
+        importText,
+        depth.value
       )) as unknown as { count: number }
       const count = result.count || 0
       setImportText('')
@@ -411,6 +415,7 @@ export const SceneManager: React.FC = () => {
         onSubmit={editingId ? handleUpdate : handleCreate}
       />
       <SceneImportModal
+        depth={depth}
         open={showImport}
         text={importText}
         importing={importing}
@@ -557,6 +562,7 @@ const SceneTextarea: React.FC<{
 )
 
 interface SceneImportModalProps {
+  depth: ReturnType<typeof useThinkingDepth>
   open: boolean
   text: string
   importing: boolean
@@ -566,6 +572,7 @@ interface SceneImportModalProps {
 }
 
 const SceneImportModal: React.FC<SceneImportModalProps> = ({
+  depth,
   open,
   text,
   importing,
@@ -583,6 +590,7 @@ const SceneImportModal: React.FC<SceneImportModalProps> = ({
         placeholder="粘贴场景描述、世界观地点说明、章节片段或素材笔记"
         disabled={importing}
       />
+      <ThinkingDepthSelect depth={depth} disabled={importing} />
       <div className="flex justify-end gap-2">
         <Button variant="outline" onClick={onClose} disabled={importing}>
           取消

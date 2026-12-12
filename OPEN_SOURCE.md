@@ -6,7 +6,6 @@ This folder is a sanitized release copy of the project codebase for public/open-
 
 - Backend source code, schemas, models, services, API routes, prompts, and tests.
 - Frontend source code, public assets, package manifests, and TypeScript/Vite configuration.
-- DeepSeek Harness plugin workspace under `dsh/`, including the store, generation pipeline, deployment snippets, preset, and design documents.
 - Project documentation under `docs/`.
 - Example backend environment file at `backend/.env.example`.
 - An empty `backend/data/.gitkeep` so the local SQLite directory exists on first run.

@@ -1,11 +1,15 @@
 import difflib
 import json
 import re
+from datetime import datetime, timezone
 from typing import Any, AsyncIterator
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import (
+    ChapterNotFoundException, LLMRequestFailedException, ValidationException,
+)
 from app.models.chapter import Chapter, ChapterVersion
 from app.models.character import Character, CharacterRelationship
 from app.models.outline import Outline, OutlineNode
@@ -18,21 +22,12 @@ from app.schemas.chapter import (
     VersionCreate,
 )
 from app.services.llm_orchestrator import llm_orchestrator
-from app.llm.prompts.chapter import (
-    CHAPTER_CONTINUE_SYSTEM,
-    CHAPTER_CONTINUE_USER,
-    CHAPTER_REWRITE_SYSTEM,
-    CHAPTER_REWRITE_USER,
-    CHAPTER_POLISH_SYSTEM,
-    CHAPTER_POLISH_USER,
-    CHAPTER_EXPAND_SYSTEM,
-    CHAPTER_EXPAND_USER,
-    CHAPTER_SUMMARIZE_SYSTEM,
-    CHAPTER_SUMMARIZE_USER,
-    CHAPTER_DIALOGUE_SYSTEM,
-    CHAPTER_DIALOGUE_USER,
-)
+from app.services.story_context import STORY_RULE_KEYS, project_settings as read_project_settings
+from app.services.chapter_assist_service import ChapterAssistTask, prepare_chapter_assist
+
+from app.llm.prompt_cache import template_messages
 from app.llm.prompts.novel_write import (
+    NOVEL_PREVIOUS_CONTEXT_SUMMARY_USER,
     NOVEL_DEFAULT_STYLE_REQUIREMENTS,
     NOVEL_WRITE_CONTINUATION_USER,
     NOVEL_WRITE_SYSTEM,
@@ -49,12 +44,6 @@ from app.llm.prompts.long_novel import (
     ensure_stable_system_prefix,
 )
 from app.services.system_prompt_service import (
-    CHAPTER_CONTINUE_TEMPERATURE_KEY,
-    CHAPTER_DIALOGUE_TEMPERATURE_KEY,
-    CHAPTER_EXPAND_TEMPERATURE_KEY,
-    CHAPTER_POLISH_TEMPERATURE_KEY,
-    CHAPTER_REWRITE_TEMPERATURE_KEY,
-    CHAPTER_SUMMARIZE_TEMPERATURE_KEY,
     NOVEL_POLISH_DEFAULT_SUGGESTIONS_KEY,
     NOVEL_POLISH_SYSTEM_KEY,
     NOVEL_POLISH_TEMPERATURE_KEY,
@@ -76,6 +65,7 @@ PREVIOUS_CONTEXT_EXCERPT_LIMIT = 1200
 PREVIOUS_CONTEXT_SUMMARY_SOURCE_LIMIT = 3000
 PREVIOUS_CONTEXT_SUMMARY_TOTAL_LIMIT = 30000
 PREVIOUS_CHAPTER_CONTENT_LIMIT = 6000
+PREREQUISITE_CONTENT_TOTAL_LIMIT = 30000
 NOVEL_WRITE_CONTINUATION_CONTEXT_LIMIT = 12000
 NOVEL_WRITE_MAX_TOKENS = 8192 * 2
 POLISH_ADJACENT_CHAPTER_CONTENT_LIMIT = 4000
@@ -211,6 +201,29 @@ class ChapterService:
             "html_diff": html_diff,
         }
 
+    async def prepare_ai_assist(
+        self,
+        db: AsyncSession,
+        chapter_id: str,
+        action: str,
+        selection: str | None = None,
+        context: str | None = None,
+        *,
+        document_content: str | None = None,
+        instructions: str | None = None,
+        include_story_context: bool = True,
+    ) -> ChapterAssistTask | None:
+        chapter = await db.get(Chapter, chapter_id)
+        if not chapter:
+            return None
+        project = await db.get(Project, chapter.project_id) if include_story_context else None
+        return await prepare_chapter_assist(
+            db, chapter, project, action, selection, context,
+            document_content=document_content,
+            instructions=instructions,
+            include_story_context=include_story_context,
+        )
+
     async def ai_assist(
         self,
         db: AsyncSession,
@@ -219,94 +232,29 @@ class ChapterService:
         action: str,
         selection: str | None = None,
         context: str | None = None,
-    ) -> dict:
-        chapter = await db.get(Chapter, chapter_id)
-        if not chapter:
+        *,
+        document_content: str | None = None,
+        instructions: str | None = None,
+        include_story_context: bool = True,
+    ) -> dict | None:
+        task = await self.prepare_ai_assist(
+            db, chapter_id, action, selection, context,
+            document_content=document_content,
+            instructions=instructions,
+            include_story_context=include_story_context,
+        )
+        if task is None:
             return None
-
-        if action == "continue":
-            temperature = await system_prompt_service.get_effective_float(
-                db, CHAPTER_CONTINUE_TEMPERATURE_KEY
-            )
-            messages = [
-                {"role": "system", "content": CHAPTER_CONTINUE_SYSTEM},
-                {
-                    "role": "user",
-                    "content": CHAPTER_CONTINUE_USER.format(
-                        previous_content=chapter.content or "",
-                        requirements=context or "",
-                    ),
-                },
-            ]
-            result = await llm_orchestrator.chat(llm_config_id, messages, temperature=temperature)
-        elif action in ("rewrite", "polish", "expand"):
-            system_map = {
-                "rewrite": CHAPTER_REWRITE_SYSTEM,
-                "polish": CHAPTER_POLISH_SYSTEM,
-                "expand": CHAPTER_EXPAND_SYSTEM,
-            }
-            user_map = {
-                "rewrite": CHAPTER_REWRITE_USER,
-                "polish": CHAPTER_POLISH_USER,
-                "expand": CHAPTER_EXPAND_USER,
-            }
-            temperature_key_map = {
-                "rewrite": CHAPTER_REWRITE_TEMPERATURE_KEY,
-                "polish": CHAPTER_POLISH_TEMPERATURE_KEY,
-                "expand": CHAPTER_EXPAND_TEMPERATURE_KEY,
-            }
-            system_prompt = system_map[action]
-            user_template = user_map[action]
-            temperature = await system_prompt_service.get_effective_float(
-                db, temperature_key_map[action]
-            )
-            format_kwargs = {
-                "selected_text": selection or "",
-                "context": context or "",
-                "action": action,
-            }
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": user_template.format(**format_kwargs),
-                },
-            ]
-            result = await llm_orchestrator.chat(llm_config_id, messages, temperature=temperature)
-        elif action == "summarize":
-            temperature = await system_prompt_service.get_effective_float(
-                db, CHAPTER_SUMMARIZE_TEMPERATURE_KEY
-            )
-            messages = [
-                {"role": "system", "content": CHAPTER_SUMMARIZE_SYSTEM},
-                {
-                    "role": "user",
-                    "content": CHAPTER_SUMMARIZE_USER.format(chapter_content=chapter.content or ""),
-                },
-            ]
-            result = await llm_orchestrator.chat(llm_config_id, messages, temperature=temperature)
-        elif action == "dialogue":
-            temperature = await system_prompt_service.get_effective_float(
-                db, CHAPTER_DIALOGUE_TEMPERATURE_KEY
-            )
-            messages = [
-                {"role": "system", "content": CHAPTER_DIALOGUE_SYSTEM},
-                {
-                    "role": "user",
-                    "content": CHAPTER_DIALOGUE_USER.format(
-                        context=context or "",
-                        scene_context=chapter.content or "",
-                    ),
-                },
-            ]
-            result = await llm_orchestrator.chat(llm_config_id, messages, temperature=temperature)
-        else:
-            return None
-
+        result = await llm_orchestrator.chat(
+            llm_config_id, task.messages, temperature=task.temperature,
+        )
+        if not result or not result.strip():
+            raise LLMRequestFailedException("AI 辅助未返回内容，请稍后重试")
         return {
             "content": result,
             "action": action,
             "tokens_used": 0,
+            "context_sources": task.context_sources,
         }
 
     async def ai_stream(
@@ -317,48 +265,29 @@ class ChapterService:
         action: str,
         selection: str | None = None,
         context: str | None = None,
+        *,
+        document_content: str | None = None,
+        instructions: str | None = None,
+        include_story_context: bool = True,
+        prepared_task: ChapterAssistTask | None = None,
     ) -> AsyncIterator[str]:
-        chapter = await db.get(Chapter, chapter_id)
-        if not chapter:
-            return
-
-        if action == "continue":
-            temperature_key = CHAPTER_CONTINUE_TEMPERATURE_KEY
-            messages = [
-                {"role": "system", "content": CHAPTER_CONTINUE_SYSTEM},
-                {
-                    "role": "user",
-                    "content": CHAPTER_CONTINUE_USER.format(
-                        previous_content=chapter.content or "",
-                        requirements=context or "",
-                    ),
-                },
-            ]
-        else:
-            temperature_key = {
-                "rewrite": CHAPTER_REWRITE_TEMPERATURE_KEY,
-                "polish": CHAPTER_POLISH_TEMPERATURE_KEY,
-                "expand": CHAPTER_EXPAND_TEMPERATURE_KEY,
-                "dialogue": CHAPTER_DIALOGUE_TEMPERATURE_KEY,
-                "summarize": CHAPTER_SUMMARIZE_TEMPERATURE_KEY,
-            }.get(action, CHAPTER_REWRITE_TEMPERATURE_KEY)
-            messages = [
-                {"role": "system", "content": CHAPTER_REWRITE_SYSTEM},
-                {
-                    "role": "user",
-                    "content": CHAPTER_REWRITE_USER.format(
-                        selected_text=selection or "",
-                        context=context or "",
-                        action=action,
-                    ),
-                },
-            ]
-
-        temperature = await system_prompt_service.get_effective_float(db, temperature_key)
+        task = prepared_task or await self.prepare_ai_assist(
+            db, chapter_id, action, selection, context,
+            document_content=document_content,
+            instructions=instructions,
+            include_story_context=include_story_context,
+        )
+        if task is None:
+            raise ChapterNotFoundException()
+        has_content = False
         async for chunk in llm_orchestrator.stream_chat(
-            llm_config_id, messages, temperature=temperature
+            llm_config_id, task.messages, temperature=task.temperature,
         ):
-            yield chunk
+            if chunk:
+                has_content = has_content or bool(chunk.strip())
+                yield chunk
+        if not has_content:
+            raise LLMRequestFailedException("AI 辅助未返回内容，请稍后重试")
 
     async def build_novel_write_context(
         self,
@@ -368,6 +297,7 @@ class ChapterService:
         style_requirements: str | None = None,
         overrides: NovelWriteContextOverride | None = None,
         *,
+        prerequisite_chapter_ids: list[str] | None = None,
         include_project_story_state: bool = True,
         allow_entity_fallback: bool = True,
         character_refs_override: Any = None,
@@ -379,7 +309,7 @@ class ChapterService:
             return None
 
         project = await db.get(Project, project_id)
-        project_settings = self._parse_project_settings(project.settings if project else None)
+        project_settings = read_project_settings(project.settings if project else None)
 
         chapter_title = chapter.title
         current_outline_node = None
@@ -566,6 +496,13 @@ class ChapterService:
                 previous_source["content"], PREVIOUS_CHAPTER_CONTENT_LIMIT
             )
 
+        prerequisite_sources = await self._get_prerequisite_chapter_sources(
+            db, project_id, chapter, current_outline_node
+        )
+        selected_prerequisites = self._select_prerequisite_sources(
+            prerequisite_sources, prerequisite_chapter_ids
+        )
+
         default_style_requirements = await system_prompt_service.get_effective_value(
             db, NOVEL_WRITE_DEFAULT_STYLE_KEY
         )
@@ -634,6 +571,21 @@ class ChapterService:
             "previous_chapter_title": previous_chapter_title,
             "previous_context": previous_context or "无前文背景",
             "previous_chapter_content": previous_chapter_content or "无前一章内容",
+            "prerequisite_chapters": [
+                {
+                    "id": source["chapter_id"],
+                    "title": source["title"],
+                    "volume_title": source["volume_title"],
+                    "content_length": len(source["content"]),
+                    "has_content": bool(source["content"]),
+                    "updated_at": source["updated_at"],
+                }
+                for source in prerequisite_sources
+            ],
+            "prerequisite_chapter_ids": [
+                source["chapter_id"] for source in selected_prerequisites
+            ],
+            "prerequisite_context": self._format_prerequisite_context(selected_prerequisites),
             "style_requirements": effective_style_requirements,
             "novel_bible": self._stable_json(novel_bible_data),
             "novel_bible_data": novel_bible_data,
@@ -649,23 +601,6 @@ class ChapterService:
             "chapter_contract_data": chapter_contract_data,
         }
         return self.apply_novel_write_context_overrides(write_context, overrides)
-
-    @staticmethod
-    def _parse_project_settings(raw_settings: Any) -> dict[str, Any]:
-        if isinstance(raw_settings, dict):
-            return dict(raw_settings)
-        if not isinstance(raw_settings, str) or not raw_settings.strip():
-            return {}
-        try:
-            parsed = json.loads(raw_settings)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return {"legacy_settings": raw_settings.strip()}
-        if isinstance(parsed, str):
-            try:
-                parsed = json.loads(parsed)
-            except (TypeError, ValueError, json.JSONDecodeError):
-                return {"legacy_settings": str(parsed).strip()}
-        return parsed if isinstance(parsed, dict) else {}
 
     @staticmethod
     def _chapter_metadata(node: OutlineNode | None) -> dict[str, Any]:
@@ -912,6 +847,7 @@ class ChapterService:
                 "word_count_target": project.word_count_target if project else None,
             },
             "world_rules": settings.get("world_rules") or [],
+            **{key: settings[key] for key in STORY_RULE_KEYS if settings.get(key)},
             "long_term_hooks": settings.get("long_term_hooks") or [],
             "ending_direction": settings.get("ending_direction") or "",
             "style_guide": project_style_guide,
@@ -930,6 +866,8 @@ class ChapterService:
         project_id: str,
         chapter_id: str,
         style_requirements: str | None = None,
+        *,
+        prerequisite_chapter_ids: list[str] | None = None,
     ) -> dict | None:
         chapter = await db.get(Chapter, chapter_id)
         if not chapter or chapter.project_id != project_id:
@@ -944,6 +882,22 @@ class ChapterService:
         previous_sources = await self._get_previous_chapter_sources(
             db, project_id, chapter, current_outline_node, volume_node
         )
+        if prerequisite_chapter_ids:
+            candidates = await self._get_prerequisite_chapter_sources(
+                db, project_id, chapter, current_outline_node
+            )
+            selected_sources = self._select_prerequisite_sources(
+                candidates, prerequisite_chapter_ids
+            )
+            # Include cross-volume references once, even when they are also automatic context.
+            selected_ids = {source["chapter_id"] for source in selected_sources}
+            previous_sources = selected_sources + [
+                source for source in previous_sources if source["chapter_id"] not in selected_ids
+            ]
+            source_order = {source["chapter_id"]: index for index, source in enumerate(candidates)}
+            previous_sources.sort(
+                key=lambda source: source_order.get(source["chapter_id"], len(candidates))
+            )
         if not previous_sources:
             return {"previous_context": "无前文背景", "chapter_count": 0}
 
@@ -952,21 +906,18 @@ class ChapterService:
         )
         source_text = self._format_previous_chapters_for_ai_summary(previous_sources)
         prompt_values = await self.get_novel_previous_summary_prompt_values(db)
-        messages = [
+        template = prompt_values[NOVEL_WRITE_PREVIOUS_SUMMARY_USER_KEY]
+        messages = template_messages(
+            prompt_values[NOVEL_WRITE_PREVIOUS_SUMMARY_SYSTEM_KEY],
+            template,
             {
-                "role": "system",
-                "content": prompt_values[NOVEL_WRITE_PREVIOUS_SUMMARY_SYSTEM_KEY],
+                "volume_context": write_context["volume_context"],
+                "chapter_title": write_context["chapter_title"],
+                "chapter_summary": write_context["chapter_summary"],
+                "previous_chapters": source_text,
             },
-            {
-                "role": "user",
-                "content": prompt_values[NOVEL_WRITE_PREVIOUS_SUMMARY_USER_KEY].format(
-                    volume_context=write_context["volume_context"],
-                    chapter_title=write_context["chapter_title"],
-                    chapter_summary=write_context["chapter_summary"],
-                    previous_chapters=source_text,
-                ),
-            },
-        ]
+            split_before="【当前卷信息】" if template == NOVEL_PREVIOUS_CONTEXT_SUMMARY_USER else None,
+        )
         temperature = await system_prompt_service.get_effective_float(
             db, NOVEL_WRITE_PREVIOUS_SUMMARY_TEMPERATURE_KEY
         )
@@ -992,6 +943,89 @@ class ChapterService:
                 return None
             current_node = await db.get(OutlineNode, current_node.parent_id)
         return None
+
+    async def _get_prerequisite_chapter_sources(
+        self,
+        db: AsyncSession,
+        project_id: str,
+        chapter: Chapter,
+        current_node: OutlineNode | None,
+    ) -> list[dict[str, str]]:
+        """Use outline order across volumes; standalone chapters use their chapter order."""
+        result = await db.execute(
+            select(Chapter)
+            .where(Chapter.project_id == project_id)
+            .order_by(Chapter.sort_order, Chapter.created_at, Chapter.id)
+        )
+        chapters = list(result.scalars().all())
+        if not current_node:
+            earlier = chapters[:next(i for i, item in enumerate(chapters) if item.id == chapter.id)]
+            return [
+                {**self._build_previous_chapter_source(item, None), "volume_title": ""}
+                for item in earlier
+            ]
+
+        node_result = await db.execute(
+            select(OutlineNode)
+            .where(OutlineNode.outline_id == current_node.outline_id)
+            .order_by(OutlineNode.sort_order, OutlineNode.created_at, OutlineNode.id)
+        )
+        children: dict[str | None, list[OutlineNode]] = {}
+        for node in node_result.scalars().all():
+            children.setdefault(node.parent_id, []).append(node)
+        chapters_by_node = {item.outline_node_id: item for item in chapters}
+        stack = [(node, "") for node in reversed(children.get(None, []))]
+        seen = set()
+        sources = []
+        while stack:
+            node, volume_title = stack.pop()
+            if node.id in seen:
+                continue
+            seen.add(node.id)
+            if node.id == current_node.id:
+                break
+            if node.node_type == "VOLUME":
+                volume_title = node.title
+            source_chapter = chapters_by_node.get(node.id)
+            if node.node_type == "CHAPTER" and source_chapter:
+                sources.append({
+                    **self._build_previous_chapter_source(source_chapter, node),
+                    "volume_title": volume_title,
+                })
+            stack.extend((child, volume_title) for child in reversed(children.get(node.id, [])))
+        return sources if current_node.id in seen else []
+
+    @staticmethod
+    def _select_prerequisite_sources(
+        sources: list[dict[str, str]], chapter_ids: list[str] | None
+    ) -> list[dict[str, str]]:
+        selected_ids = set(chapter_ids or [])
+        available_ids = {source["chapter_id"] for source in sources}
+        if selected_ids - available_ids:
+            raise ValidationException("前置章节必须是当前作品中位于本章之前的章节，请重新选择")
+        selected = [source for source in sources if source["chapter_id"] in selected_ids]
+        if any(not source["content"] for source in selected):
+            raise ValidationException("所选前置章节暂无正文，请先编写正文或取消选择")
+        return selected
+
+    def _format_prerequisite_context(self, sources: list[dict[str, str]]) -> str:
+        if not sources:
+            return ""
+        # Share the budget so every selected chapter contributes, including its ending.
+        limit = min(PREVIOUS_CHAPTER_CONTENT_LIMIT, PREREQUISITE_CONTENT_TOTAL_LIMIT // len(sources))
+        blocks = [
+            "【可选前置章节】\n"
+            "以下为作者选定的已写正文，按目录顺序排列，可能跨卷或不连续。"
+            "仅用于承接事实、人物状态与伏笔，不代表紧邻上一章；只编写当前章节。"
+        ]
+        for source in sources:
+            label = " / ".join(filter(None, [source["volume_title"], source["title"]]))
+            clipped = len(source["content"]) > limit
+            note = f"（仅保留末尾 {limit} 字符，前部已省略）" if clipped else ""
+            blocks.append(
+                f"【前置章节：{label}】\n已写正文{note}：\n{self._clip_text(source['content'], limit)}"
+            )
+        return "\n\n".join(blocks)
 
     async def _get_previous_chapter_sources(
         self,
@@ -1059,6 +1093,8 @@ class ChapterService:
 
         content = chapter.content if chapter and chapter.content else ""
         return {
+            "chapter_id": chapter.id if chapter else "",
+            "updated_at": chapter.updated_at.isoformat() if chapter else "",
             "title": title or "未命名章节",
             "summary": summary.strip(),
             "content": content.strip(),
@@ -1077,21 +1113,24 @@ class ChapterService:
 
     def _format_previous_chapters_for_ai_summary(self, sources: list[dict[str, str]]) -> str:
         parts = []
-        total_chars = 0
+        source_limit = min(
+            PREVIOUS_CONTEXT_SUMMARY_SOURCE_LIMIT,
+            PREVIOUS_CONTEXT_SUMMARY_TOTAL_LIMIT // max(len(sources), 1),
+        )
         for index, source in enumerate(sources, start=1):
-            content = self._clip_text(source["content"], PREVIOUS_CONTEXT_SUMMARY_SOURCE_LIMIT)
-            block_parts = [f"第{index}章：{source['title']}"]
-            if source["summary"]:
-                block_parts.append(f"已有摘要：{source['summary']}")
+            summary = self._clip_text(source["summary"], min(600, source_limit // 3))
+            content = self._clip_text(source["content"], max(1, source_limit - len(summary)))
+            block_parts = [f"{index}. 章节：{source['title']}"]
+            if source.get("volume_title"):
+                block_parts.append(f"所属卷：{source['volume_title']}")
+            if summary:
+                block_parts.append(f"已有摘要：{summary}")
             if content:
                 block_parts.append(f"章节正文摘录：\n{content}")
             else:
                 block_parts.append("章节正文摘录：暂无正文")
             block = "\n".join(block_parts)
-            if total_chars + len(block) > PREVIOUS_CONTEXT_SUMMARY_TOTAL_LIMIT:
-                break
             parts.append(block)
-            total_chars += len(block)
         return "\n\n".join(parts)
 
     @staticmethod
@@ -1191,7 +1230,7 @@ class ChapterService:
         self,
         write_context: dict,
         prompt_values: dict[str, str] | None = None,
-    ) -> list[dict[str, str]]:
+    ) -> list[dict[str, Any]]:
         system_prompt = (
             prompt_values.get(NOVEL_WRITE_SYSTEM_KEY, NOVEL_WRITE_SYSTEM)
             if prompt_values
@@ -1209,46 +1248,59 @@ class ChapterService:
         scene_focus = write_context.get("scene_focus", [])
         if not isinstance(scene_focus, str):
             scene_focus = self._stable_json(scene_focus)
-        return [
-            {"role": "system", "content": system_prompt},
+        prerequisite_context = write_context.get("prerequisite_context", "")
+        # Keep the default template's reusable materials separate from chapter facts.
+        # Custom templates retain their exact layout and semantics.
+        novel_bible = write_context.get("novel_bible", "暂无小说圣经")
+        story_state = None
+        if user_template == NOVEL_WRITE_USER:
+            try:
+                bible_data = json.loads(novel_bible)
+            except (TypeError, ValueError):
+                bible_data = None
+            if isinstance(bible_data, dict):
+                story_state = bible_data.pop("story_state", None)
+                novel_bible = self._stable_json(bible_data)
+        messages = template_messages(
+            system_prompt,
+            user_template,
             {
-                "role": "user",
-                "content": user_template.format(
-                    novel_bible=write_context.get("novel_bible", "暂无小说圣经"),
-                    chapter_contract=chapter_contract,
-                    outline_context=write_context.get("outline_context", "暂无大纲信息"),
-                    volume_context=write_context.get("volume_context", "暂无卷信息"),
-                    chapter_title=write_context.get("chapter_title", "未命名章节"),
-                    chapter_summary=write_context.get("chapter_summary", "无章节摘要"),
-                    character_definitions=write_context.get(
-                        "character_definitions", "暂无人物定义"
-                    ),
-                    scene_context=write_context.get("scene_context", "暂无场景信息"),
-                    previous_context=write_context.get("previous_context", "无前文背景"),
-                    continuity_snapshot=write_context.get("previous_context", "无前文背景"),
-                    previous_chapter_content=write_context.get(
-                        "previous_chapter_content", "无前一章内容"
-                    ),
-                    style_requirements=write_context.get(
-                        "style_requirements", DEFAULT_NOVEL_STYLE_REQUIREMENTS
-                    ),
-                    target_chars=write_context.get(
-                        "target_chars", NOVEL_WRITE_DEFAULT_TARGET_CHARS
-                    ),
-                    pov=write_context.get("pov", "未指定"),
-                    scene_focus=scene_focus,
-                    hook=write_context.get("hook", "未指定"),
-                    chapter_metadata=self._stable_json(write_context.get("chapter_metadata", {})),
-                ),
+                "prerequisite_context": prerequisite_context,
+                "novel_bible": novel_bible,
+                "chapter_contract": chapter_contract,
+                "outline_context": write_context.get("outline_context", "暂无大纲信息"),
+                "volume_context": write_context.get("volume_context", "暂无卷信息"),
+                "chapter_title": write_context.get("chapter_title", "未命名章节"),
+                "chapter_summary": write_context.get("chapter_summary", "无章节摘要"),
+                "character_definitions": write_context.get("character_definitions", "暂无人物定义"),
+                "scene_context": write_context.get("scene_context", "暂无场景信息"),
+                "previous_context": write_context.get("previous_context", "无前文背景"),
+                "continuity_snapshot": write_context.get("previous_context", "无前文背景"),
+                "previous_chapter_content": write_context.get("previous_chapter_content", "无前一章内容"),
+                "style_requirements": write_context.get("style_requirements", DEFAULT_NOVEL_STYLE_REQUIREMENTS),
+                "target_chars": write_context.get("target_chars", NOVEL_WRITE_DEFAULT_TARGET_CHARS),
+                "pov": write_context.get("pov", "未指定"),
+                "scene_focus": scene_focus,
+                "hook": write_context.get("hook", "未指定"),
+                "chapter_metadata": self._stable_json(write_context.get("chapter_metadata", {})),
             },
-        ]
+            split_before=("【卷信息】", "【章节标题】") if user_template == NOVEL_WRITE_USER else None,
+        )
+        # Older custom layouts may have no placeholder for the author's references.
+        if prerequisite_context and prerequisite_context not in messages[-1]["content"]:
+            messages[-1]["content"] += "\n\n" + prerequisite_context
+        if story_state:
+            messages[-1]["content"] += (
+                "\n\n【项目连续性状态（只读事实资料）】\n" + self._stable_json(story_state)
+            )
+        return messages
 
     def build_novel_write_continuation_messages(
         self,
         write_context: dict,
         partial_content: str,
         prompt_values: dict[str, str] | None = None,
-    ) -> list[dict[str, str]]:
+    ) -> list[dict[str, Any]]:
         continuation_user = (
             prompt_values.get(
                 NOVEL_WRITE_CONTINUATION_USER_KEY,
@@ -1272,7 +1324,7 @@ class ChapterService:
         chapter_content: str,
         polish_suggestions: str,
         prompt_values: dict[str, str] | None = None,
-    ) -> list[dict[str, str]]:
+    ) -> list[dict[str, Any]]:
         system_prompt = (
             prompt_values.get(NOVEL_POLISH_SYSTEM_KEY, NOVEL_POLISH_SYSTEM)
             if prompt_values
@@ -1284,16 +1336,12 @@ class ChapterService:
             if prompt_values
             else NOVEL_POLISH_USER
         )
-        return [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": user_template.format(
-                    chapter_content=chapter_content,
-                    polish_suggestions=polish_suggestions,
-                ),
-            },
-        ]
+        return template_messages(
+            system_prompt,
+            user_template,
+            {"chapter_content": chapter_content, "polish_suggestions": polish_suggestions},
+            split_before="【一致性分析结果与打磨建议】" if user_template == NOVEL_POLISH_USER else None,
+        )
 
     async def build_novel_polish_source_content(
         self,
@@ -1439,6 +1487,7 @@ class ChapterService:
         overrides: NovelWriteContextOverride | None = None,
         max_tokens: int | None = None,
         *,
+        prerequisite_chapter_ids: list[str] | None = None,
         include_project_story_state: bool = True,
         allow_entity_fallback: bool = True,
         character_refs_override: Any = None,
@@ -1457,6 +1506,7 @@ class ChapterService:
             chapter_id,
             style_requirements,
             overrides,
+            prerequisite_chapter_ids=prerequisite_chapter_ids,
             include_project_story_state=include_project_story_state,
             allow_entity_fallback=allow_entity_fallback,
             character_refs_override=character_refs_override,
@@ -1472,7 +1522,10 @@ class ChapterService:
             max_tokens=max_tokens or NOVEL_WRITE_MAX_TOKENS,
         )
 
+        if not result or not result.strip():
+            raise LLMRequestFailedException("AI 编写未返回正文，请稍后重试")
         chapter.content = result
+        chapter.generation_context = self.build_generation_record(write_context)
         cn_chars = len(re.findall(r"[\u4e00-\u9fff]", result))
         chapter.word_count = cn_chars
         await db.commit()
@@ -1483,6 +1536,18 @@ class ChapterService:
             "word_count": cn_chars,
             "chapter_id": chapter_id,
             "write_context": write_context,
+        }
+
+    @staticmethod
+    def build_generation_record(write_context: dict) -> dict:
+        selected_ids = set(write_context.get("prerequisite_chapter_ids") or [])
+        return {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "prerequisite_chapters": [
+                dict(item)
+                for item in write_context.get("prerequisite_chapters", [])
+                if item["id"] in selected_ids
+            ],
         }
 
     async def _get_version(

@@ -16,7 +16,7 @@ from app.llm.contracts import (
 )
 from app.llm.responses import pop_output_format
 
-from .base import LLMContentFilteredError, LLMOutputTruncatedError, LLMProvider
+from .base import LLMContentFilteredError, LLMOutputTruncatedError, LLMProvider, usage_on_error
 
 
 class GoogleProvider(LLMProvider):
@@ -67,9 +67,11 @@ class GoogleProvider(LLMProvider):
             )
             resp.raise_for_status()
             data = resp.json()
-            self._raise_for_prompt_feedback(data.get("promptFeedback") or {})
-            self._raise_for_candidates(data.get("candidates") or [])
-            return self._parse_result(data)
+            result = self._parse_result(data)
+            with usage_on_error(result.usage):
+                self._raise_for_prompt_feedback(data.get("promptFeedback") or {})
+                self._raise_for_candidates(data.get("candidates") or [])
+            return result
 
     async def chat_completion(self, messages: list[dict], **kwargs) -> str:
         return (await self.response(messages, **kwargs)).text
@@ -99,7 +101,8 @@ class GoogleProvider(LLMProvider):
                     if not line.startswith("data:"):
                         continue
                     data = json.loads(line[5:].lstrip())
-                    self._raise_for_prompt_feedback(data.get("promptFeedback") or {})
+                    with usage_on_error(self._parse_usage(data.get("usageMetadata") or {})):
+                        self._raise_for_prompt_feedback(data.get("promptFeedback") or {})
                     candidates = data.get("candidates") or []
                     if candidates:
                         last_candidates = candidates
@@ -108,7 +111,6 @@ class GoogleProvider(LLMProvider):
                     text = self._extract_text(data)
                     if text:
                         yield {"type": "content", "content": text}
-                self._raise_for_candidates(last_candidates)
                 if last_usage:
                     usage = self._parse_usage(last_usage)
                     yield {
@@ -117,6 +119,7 @@ class GoogleProvider(LLMProvider):
                         "usage": usage.to_dict(),
                         "finish_status": self._finish_status(last_candidates).value,
                     }
+                self._raise_for_candidates(last_candidates)
 
     def _build_payload(self, messages: list[dict], **kwargs) -> dict:
         params = {**(self.default_params or {}), **kwargs}
@@ -125,7 +128,17 @@ class GoogleProvider(LLMProvider):
         if system:
             payload["systemInstruction"] = {"parts": [{"text": system}]}
 
-        generation_config = params.pop("generationConfig", None) or {}
+        generation_config = deepcopy(params.pop("generationConfig", None) or {})
+        if depth := params.pop("_thinking_depth", None):
+            thinking = generation_config.get("thinkingConfig") or {}
+            # Gemini rejects a request containing both a level and a budget.
+            if depth.isdecimal() or depth == "-1":
+                thinking.pop("thinkingLevel", None)
+                thinking["thinkingBudget"] = int(depth)
+            else:
+                thinking.pop("thinkingBudget", None)
+                thinking["thinkingLevel"] = depth.upper()
+            generation_config["thinkingConfig"] = thinking
         for key, target_key in self.GENERATION_CONFIG_MAP.items():
             if key in params and params[key] is not None:
                 generation_config[target_key] = params[key]
@@ -214,12 +227,21 @@ class GoogleProvider(LLMProvider):
 
     @staticmethod
     def _parse_usage(usage: dict[str, Any]) -> LLMUsage:
+        # Gemini reports thinking separately from response candidates. Both
+        # are generated output; tool-use prompts are additional input. Keep
+        # reasoning_tokens as a subset, matching OpenAI/DeepSeek's convention.
+        reasoning_tokens = int(usage.get("thoughtsTokenCount") or 0)
         return LLMUsage(
-            input_tokens=int(usage.get("promptTokenCount") or 0),
-            output_tokens=int(usage.get("candidatesTokenCount") or 0),
+            input_tokens=(
+                int(usage.get("promptTokenCount") or 0)
+                + int(usage.get("toolUsePromptTokenCount") or 0)
+            ),
+            output_tokens=int(usage.get("candidatesTokenCount") or 0) + reasoning_tokens,
+            usage_available="promptTokenCount" in usage and "candidatesTokenCount" in usage,
             total_tokens=int(usage.get("totalTokenCount") or 0),
             cached_input_tokens=int(usage.get("cachedContentTokenCount") or 0),
-            reasoning_tokens=int(usage.get("thoughtsTokenCount") or 0),
+            cache_usage_available="cachedContentTokenCount" in usage,
+            reasoning_tokens=reasoning_tokens,
         )
 
     @staticmethod

@@ -5,6 +5,7 @@ import React, {
   useState,
 } from 'react'
 import type { ReactNode } from 'react'
+import { useObjectUrl } from '@/utils/useObjectUrl'
 import {
   deleteCustomWallpaper,
   loadCustomWallpaper,
@@ -71,16 +72,7 @@ export const WallpaperProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
   }, [])
 
-  const customWallpaperUrl = useMemo(
-    () => (customWallpaper ? URL.createObjectURL(customWallpaper) : null),
-    [customWallpaper],
-  )
-
-  useEffect(() => {
-    return () => {
-      if (customWallpaperUrl) URL.revokeObjectURL(customWallpaperUrl)
-    }
-  }, [customWallpaperUrl])
+  const customWallpaperUrl = useObjectUrl(customWallpaper)
 
   const activeWallpaperUrl = useMemo(() => {
     if (selectedWallpaper === 'none') return null

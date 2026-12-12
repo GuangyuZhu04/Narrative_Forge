@@ -1,3 +1,6 @@
+import { ThinkingDepthSelect } from '@/components/ThinkingDepthSelect'
+import { useThinkingDepth } from '@/features/writing/useThinkingDepth'
+import { useLLMConfigStore } from '@/stores/llmConfigStore'
 import React, {
   useCallback,
   useEffect,
@@ -24,11 +27,11 @@ import {
   User,
 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
+import { LLMUsageCard } from '@/components/LLMUsageCard'
 import {
   getActiveLLMConfigId,
   llmConfigApi,
   novelAgentApi,
-  setActiveLLMConfigId,
 } from '@/services/api'
 import type {
   LLMConfig,
@@ -1336,6 +1339,7 @@ export const NovelAgentChat: React.FC = () => {
   )
   const [llmConfigs, setLlmConfigs] = useState<LLMConfig[]>([])
   const [llmConfigId, setLlmConfigId] = useState('')
+  const depth = useThinkingDepth(llmConfigs.find(config => config.id === llmConfigId) ?? null)
   const [stage, setStage] = useState('intake')
   const [stateVersion, setStateVersion] = useState(0)
   const [messages, setMessages] = useState<NovelAgentChatMessage[]>([])
@@ -1556,7 +1560,7 @@ export const NovelAgentChat: React.FC = () => {
         configs.find((config) => config.is_active) ||
         configs[0]
       setLlmConfigId(selected?.id || '')
-      if (selected) setActiveLLMConfigId(selected.id)
+      if (selected) useLLMConfigStore.getState().setActiveConfig(selected.id)
     } catch (caught) {
       setError(errorDetail(caught, 'LLM 配置加载失败'))
     }
@@ -1694,7 +1698,8 @@ export const NovelAgentChat: React.FC = () => {
           message: payload.message,
           answers: payload.answers,
         },
-        controller.signal
+        controller.signal,
+        depth.value
       )
       if (!response.ok) throw new Error(await responseError(response))
 
@@ -2007,16 +2012,16 @@ export const NovelAgentChat: React.FC = () => {
               通过问答依次确定大纲、人物、场景、章节与一致性打磨策略。
             </p>
           </div>
-          <div className="flex min-w-[280px] items-center gap-2">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
             <select
               aria-label="创作模型"
               value={llmConfigId}
               disabled={busy || llmConfigs.length === 0}
               onChange={(event) => {
                 setLlmConfigId(event.target.value)
-                setActiveLLMConfigId(event.target.value || null)
+                useLLMConfigStore.getState().setActiveConfig(event.target.value || null)
               }}
-              className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="min-w-40 max-w-full flex-auto rounded-md border border-gray-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               {llmConfigs.length === 0 && <option value="">暂无可用模型</option>}
               {llmConfigs.map((config) => (
@@ -2025,6 +2030,7 @@ export const NovelAgentChat: React.FC = () => {
                 </option>
               ))}
             </select>
+            <ThinkingDepthSelect depth={depth} disabled={busy} />
             <Button
               variant="outline"
               size="icon"
@@ -2039,6 +2045,7 @@ export const NovelAgentChat: React.FC = () => {
         </div>
         <div className="mt-3">
           <StageTracker stage={stage} status={activeSession?.status} />
+          <LLMUsageCard requestPayload={activeSession?.request_payload} />
         </div>
       </header>
 
@@ -2251,6 +2258,8 @@ export const NovelAgentChat: React.FC = () => {
               <textarea
                 rows={isInitialIdeaInput ? 6 : 1}
                 maxLength={20000}
+                data-chat-input
+                aria-label="创作消息"
                 value={messageDraft}
                 disabled={busy || pendingQuestions.length > 0 || !llmConfigId}
                 onChange={(event) => {

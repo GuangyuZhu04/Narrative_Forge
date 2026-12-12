@@ -4,7 +4,18 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
-class LLMConfigCreate(BaseModel):
+class ThinkingPreview(BaseModel):
+    provider: str
+    base_url: str
+    model_name: str
+
+
+class ThinkingSettings(BaseModel):
+    thinking_depth: str | None = None
+    thinking_levels: list[str] | None = None
+
+
+class LLMConfigCreate(ThinkingSettings):
     provider: str = Field(
         ...,
         pattern="^(deepseek|openai|anthropic|google|openai_compatible)$",
@@ -16,7 +27,7 @@ class LLMConfigCreate(BaseModel):
     rate_limit: dict[str, Any] | None = None
 
 
-class LLMConfigUpdate(BaseModel):
+class LLMConfigUpdate(ThinkingSettings):
     provider: str | None = Field(
         None,
         pattern="^(deepseek|openai|anthropic|google|openai_compatible)$",
@@ -30,6 +41,8 @@ class LLMConfigUpdate(BaseModel):
 
 
 class LLMConfigResponse(BaseModel):
+    thinking_levels: list[str] = Field(default_factory=list)
+    thinking_depth: str | None = None
     id: str
     provider: str
     api_key_encrypted: str

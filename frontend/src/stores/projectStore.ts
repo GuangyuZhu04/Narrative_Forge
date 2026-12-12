@@ -21,10 +21,18 @@ export const useProjectStore = create<ProjectState>((set) => ({
   fetchProjects: async (status?: string) => {
     set({ loading: true })
     try {
-      const result = (await projectApi.list(
-        status ? { status } : undefined
-      )) as unknown as { data: Project[] }
-      set({ projects: result.data || (result as unknown as Project[]) })
+      const projects: Project[] = []
+      for (let page = 1; ; page++) {
+        const result = (await projectApi.list({ status, page, page_size: 100 })) as unknown as
+          { data: Project[]; total: number } | Project[]
+        if (Array.isArray(result)) {
+          projects.push(...result)
+          break
+        }
+        projects.push(...result.data)
+        if (!result.data.length || projects.length >= result.total || !result.total) break
+      }
+      set({ projects: [...new Map(projects.map(p => [p.id, p])).values()] })
     } finally {
       set({ loading: false })
     }

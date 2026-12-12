@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { llmConfigApi } from '@/services/api'
+import { llmConfigApi, setActiveLLMConfigId } from '@/services/api'
 import type { LLMConfig } from '@/types'
 
 interface LLMConfigState {
@@ -26,7 +26,9 @@ export const useLLMConfigStore = create<LLMConfigState>((set) => ({
         data: LLMConfig[]
       }
       const configs = result.data || []
-      const active = configs.find((c) => c.is_active)
+      const cachedId = localStorage.getItem('nwa_active_llm_config_id')
+      const active = configs.find(c => c.id === cachedId && c.is_active) ?? configs.find(c => c.is_active)
+      if (cachedId !== (active?.id ?? null)) setActiveLLMConfigId(active?.id ?? null)
       set({
         configs,
         activeConfigId: active?.id || null,
@@ -66,5 +68,8 @@ export const useLLMConfigStore = create<LLMConfigState>((set) => ({
     return (await llmConfigApi.test(id)) as unknown as Record<string, unknown>
   },
 
-  setActiveConfig: (id) => set({ activeConfigId: id }),
+  setActiveConfig: (id) => {
+    setActiveLLMConfigId(id)
+    set({ activeConfigId: id })
+  },
 }))

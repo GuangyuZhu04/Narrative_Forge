@@ -70,6 +70,7 @@ async def test_orchestrator_does_not_install_snapshot_invalidated_during_fetch(
     load_task = asyncio.create_task(orchestrator._load_provider("config-a"))
     await first_fetch_started.wait()
 
+    assert "config-a" in orchestrator._loads
     orchestrator.invalidate("config-a")
     release_first_fetch.set()
     provider = await load_task
@@ -77,7 +78,7 @@ async def test_orchestrator_does_not_install_snapshot_invalidated_during_fetch(
     assert fetch_count == 2
     assert provider.model == "deepseek-v4-flash"
     assert orchestrator._providers["config-a"] is provider
-    assert "config-a" in orchestrator._load_locks
+    assert "config-a" not in orchestrator._loads
 
 
 @pytest.mark.anyio

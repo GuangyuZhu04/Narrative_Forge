@@ -18,6 +18,7 @@ os.environ["DEBUG"] = "false"
 
 from app.db.session import get_db  # noqa: E402
 from app.api.v1.audiobook import job_response  # noqa: E402
+from app.llm.thinking import request_depth  # noqa: E402
 from app.main import app, ensure_runtime_schema  # noqa: E402
 from app.models.audiobook import AudiobookConfig, AudiobookJob  # noqa: E402
 from app.models.base import Base  # noqa: E402
@@ -210,6 +211,8 @@ async def test_character_voices_can_be_saved_independently(client: AsyncClient):
 async def test_runtime_schema_adds_managed_voice_cache_to_existing_database():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
+        # Runtime migrations run after base tables exist, including chapters.
+        await conn.execute(text("CREATE TABLE chapters (id TEXT)"))
         await conn.execute(
             text(
                 "CREATE TABLE characters ("
@@ -235,6 +238,7 @@ async def test_runtime_schema_adds_managed_voice_cache_to_existing_database():
         job_result = await conn.execute(text("PRAGMA table_info(audiobook_jobs)"))
         job_columns = {row[1] for row in job_result.fetchall()}
         assert "script_llm_config_id" in job_columns
+        assert "script_thinking_depth" in job_columns
         assert "speech_scripts" in job_columns
     await engine.dispose()
 
@@ -299,6 +303,14 @@ async def test_volume_scope_and_job_creation(client: AsyncClient):
     assert scopes["volumes"][0]["id"] == volume["id"]
     assert scopes["volumes"][0]["chapter_count"] == 1
     assert scopes["chapters"][0]["title"] == "启程"
+
+    unsupported = await client.post(
+        f"/api/v1/projects/{project_id}/audiobook/jobs",
+        headers={"X-Thinking-Depth": "high"},
+        json={"scope_type": "book", "llm_config_id": llm_config_id},
+    )
+    assert unsupported.status_code == 400
+    assert "思考深度" in unsupported.json()["detail"]
 
     job_response = await client.post(
         f"/api/v1/projects/{project_id}/audiobook/jobs",
@@ -1739,7 +1751,9 @@ async def test_llm_generates_validated_speech_script_json_before_tts(monkeypatch
 
     assert captured["config_id"] == "script-llm"
     assert '"id":"zhang"' in captured["messages"][1]["content"]
-    assert "风停之后" in captured["messages"][1]["content"]
+    assert captured["messages"][1]["_cache_stable"] is True
+    assert "风停之后" not in captured["messages"][1]["content"]
+    assert "风停之后" in captured["messages"][-1]["content"]
     assert captured["kwargs"]["max_tokens"] == 16 * 1024
     assert captured["kwargs"]["response_format"] == {"type": "json_object"}
     assert [(segment.speaker_id, segment.text) for segment in segments] == [
@@ -2145,7 +2159,7 @@ async def test_background_job_generates_chapter_and_combined_mp3(monkeypatch, tm
             api_key_encrypted="configured",
             base_url="http://llm.local/v1",
             model_name="script-model",
-            default_params={},
+            default_params={"_thinking_levels": ["low", "high"], "_thinking_depth": "low"},
             is_active=True,
         )
         db.add_all([character, llm_config])
@@ -2175,19 +2189,14 @@ async def test_background_job_generates_chapter_and_combined_mp3(monkeypatch, tm
         db.add_all([config, first_chapter, chapter])
         await db.flush()
         character_id = character.id
-        job = AudiobookJob(
-            project_id=project.id,
-            config_id=config.id,
-            script_llm_config_id=llm_config.id,
-            scope_type="chapter",
-            scope_id=chapter.id,
-            scope_title="数据库中的旧标题",
-            chapter_ids=[chapter.id],
-            total_chapters=1,
-            speech_scripts={},
-            output_files=[],
-        )
-        db.add(job)
+        token = request_depth.set("high")
+        try:
+            job = await audiobook_service.create_job(
+                db, project.id, "chapter", chapter.id, llm_config.id,
+            )
+        finally:
+            request_depth.reset(token)
+        job.scope_title = "数据库中的旧标题"
         await db.commit()
         job_id = job.id
         project_id = project.id
@@ -2198,7 +2207,9 @@ async def test_background_job_generates_chapter_and_combined_mp3(monkeypatch, tm
 
     async def fake_chat(config_id, messages, **kwargs):
         assert config_id == script_llm_config_id
-        assert "大纲中的正确标题" in messages[1]["content"]
+        # Running in a fresh session, after the request context has ended.
+        assert kwargs["thinking_depth"] == "high"
+        assert "大纲中的正确标题" in messages[-1]["content"]
         pipeline_events.append("llm")
         return json.dumps(
             {

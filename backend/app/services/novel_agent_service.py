@@ -480,7 +480,7 @@ class NovelAgentService:
         self,
         db: AsyncSession,
         data: NovelAgentWriteRequest,
-    ) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         prompt_values = await system_prompt_service.get_effective_values(
             db,
             [
@@ -515,6 +515,7 @@ class NovelAgentService:
             {
                 "role": "system",
                 "content": prompt_values[NOVEL_AGENT_BLUEPRINT_SYSTEM_KEY],
+                "_cache_stable": True,
             },
             {
                 "role": "user",
@@ -549,7 +550,7 @@ class NovelAgentService:
     async def _request_blueprint(
         self,
         llm_config_id: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         kwargs: dict[str, Any],
     ) -> dict[str, Any]:
         response = await llm_orchestrator.chat(llm_config_id, messages, **kwargs)

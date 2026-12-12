@@ -1,3 +1,8 @@
+import { ThinkingDepthSelect } from '@/components/ThinkingDepthSelect'
+import { thinkingHeaders } from '@/features/writing/thinkingDepth'
+import { useThinkingDepth } from '@/features/writing/useThinkingDepth'
+import { readJsonSse } from '@/utils/jsonSse'
+import { usePageStreams } from '@/utils/usePageStreams'
 import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { useLocation, useParams } from 'react-router-dom'
 import {
@@ -28,6 +33,9 @@ import {
   FileText,
 } from 'lucide-react'
 import type { OutlineNode } from '@/types'
+import { HighlightedTextarea } from '@/features/reading/HighlightedTextarea'
+import { ReaderLauncher } from '@/features/reading/ReaderLauncher'
+import { PrerequisiteChapterPicker, type PrerequisiteChapter } from './PrerequisiteChapterPicker'
 
 interface ChapterItem {
   id: string
@@ -69,6 +77,8 @@ interface NovelWriteContext {
   previous_chapter_title: string | null
   previous_context: string
   previous_chapter_content: string
+  prerequisite_chapters: PrerequisiteChapter[]
+  prerequisite_chapter_ids: string[]
   style_requirements: string
 }
 
@@ -223,7 +233,9 @@ const SCENE_ORDER_UPDATED_EVENT = 'scene-order-updated'
 let toastId = 0
 
 export const NovelContent: React.FC = () => {
+  const depth = useThinkingDepth()
   const { projectId } = useParams<{ projectId: string }>()
+  const pageStreams = usePageStreams()
   const location = useLocation()
   const {
     outlines,
@@ -233,6 +245,7 @@ export const NovelContent: React.FC = () => {
   } = useOutlineStore()
   const loadedOutlineIdRef = useRef<string | null>(null)
   const [chapters, setChapters] = useState<ChapterItem[]>([])
+  const [chapterNavOpen, setChapterNavOpen] = useState(true)
   const [selectedChapter, setSelectedChapter] = useState<ChapterItem | null>(
     null
   )
@@ -261,6 +274,7 @@ export const NovelContent: React.FC = () => {
   )
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const chapterListRequestRef = useRef(0)
+  const writeContextRequestRef = useRef(0)
   const isActive = projectId
     ? location.pathname === `/projects/${projectId}/novel`
     : false
@@ -333,7 +347,10 @@ export const NovelContent: React.FC = () => {
   ])
 
   const resetChapterSelection = useCallback(() => {
+    writeContextRequestRef.current += 1
+    setContextLoading(false)
     setSelectedChapter(null)
+    setChapterNavOpen(true)
     setEditContent('')
     setWriteContext(null)
     setPolishSuggestions('')
@@ -465,6 +482,9 @@ export const NovelContent: React.FC = () => {
         chapter.id
       )) as unknown as ChapterItem
       setSelectedChapter(detail)
+      setChapterNavOpen(false)
+      writeContextRequestRef.current += 1
+      setContextLoading(false)
       setEditContent(detail.content || '')
       setWriteContext(null)
       setPolishSuggestions('')
@@ -538,12 +558,15 @@ export const NovelContent: React.FC = () => {
   const loadWriteContext = async (openPreview = false) => {
     if (!projectId || !selectedChapter) return
     if (openPreview) setShowWriteContext(true)
+    if (openPreview && writeContext?.chapter_id === selectedChapter.id) return
+    const requestId = ++writeContextRequestRef.current
     setContextLoading(true)
     try {
       const result = (await chapterApi.getNovelWriteContext(
         projectId,
         selectedChapter.id
       )) as unknown as NovelWriteContext
+      if (requestId !== writeContextRequestRef.current) return
       setWriteContext({
         ...result,
         character_definitions: result.characters?.length
@@ -556,7 +579,7 @@ export const NovelContent: React.FC = () => {
     } catch {
       showToast('error', '加载 AI 输入失败')
     } finally {
-      setContextLoading(false)
+      if (requestId === writeContextRequestRef.current) setContextLoading(false)
     }
   }
 
@@ -626,7 +649,7 @@ export const NovelContent: React.FC = () => {
   }
 
   const buildWriteContextPayload = () => {
-    if (!writeContext) return null
+    if (!writeContext || writeContext.chapter_id !== selectedChapter?.id) return null
     return {
       outline_context: writeContext.outline_context,
       volume_context: writeContext.volume_context,
@@ -654,13 +677,15 @@ export const NovelContent: React.FC = () => {
           projectId,
           selectedChapter.id,
           cfgId,
-          writeContext?.style_requirements
+          writeContext?.style_requirements,
+          writeContext?.prerequisite_chapter_ids,
+          depth.value
         )) as unknown as {
           previous_context: string
           chapter_count: number
         }
       setWriteContext((prev) =>
-        prev
+        prev?.chapter_id === selectedChapter.id
           ? {
               ...prev,
               previous_context:
@@ -672,7 +697,7 @@ export const NovelContent: React.FC = () => {
         'success',
         result.chapter_count > 0
           ? `已总结 ${result.chapter_count} 章前文背景`
-          : '当前卷暂无可总结的前文'
+          : '暂无可总结的前文'
       )
     } catch {
       showToast('error', 'AI 总结前文背景失败，请稍后重试')
@@ -701,32 +726,24 @@ export const NovelContent: React.FC = () => {
         `/api/v1/projects/${projectId}/chapters/${selectedChapter.id}/novel-write-stream`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          signal: pageStreams.current?.signal,
+          headers: { ...thinkingHeaders(depth.value), 'Content-Type': 'application/json' },
           body: JSON.stringify({
             llm_config_id: cfgId,
             write_context: buildWriteContextPayload(),
+            prerequisite_chapter_ids: writeContext?.prerequisite_chapter_ids || [],
           }),
         }
       )
       if (!resp.ok) {
-        throw new Error(`AI 编写请求失败（${resp.status}）`)
+        const error = await resp.json().catch(() => null)
+        throw new Error(typeof error?.detail === 'string' ? error.detail : `AI 编写请求失败（${resp.status}）`)
       }
-      const reader = resp.body?.getReader()
-      if (!reader) throw new Error('AI 编写响应不可读取')
-      const decoder = new TextDecoder()
-      let buffer = ''
       let doneWordCount: number | null = null
 
-      const handleSseLine = (rawLine: string) => {
-        const line = rawLine.trimEnd()
-        if (!line.startsWith('data: ')) return
-
-        const data = line.slice(6)
-        if (!data || data === '{}' || data === '[DONE]') return
-
-        const parsed = JSON.parse(data)
+      await readJsonSse(resp, (parsed) => {
         if (parsed.error) {
-          throw new Error(parsed.error)
+          throw new Error(String(parsed.error))
         }
         if (typeof parsed.content === 'string' && parsed.content.length > 0) {
           fullContent += parsed.content
@@ -735,22 +752,7 @@ export const NovelContent: React.FC = () => {
         if (typeof parsed.word_count === 'number') {
           doneWordCount = parsed.word_count
         }
-      }
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-        for (const line of lines) {
-          handleSseLine(line)
-        }
-      }
-      buffer += decoder.decode()
-      if (buffer.trim()) {
-        handleSseLine(buffer)
-      }
+      })
 
       if (!fullContent.trim()) {
         throw new Error('AI 编写未返回正文')
@@ -761,6 +763,7 @@ export const NovelContent: React.FC = () => {
       updateChapterContentState(selectedChapter.id, fullContent, cnChars)
       showToast('success', `AI 编写完成，共 ${cnChars} 字`)
     } catch (error) {
+      if (pageStreams.current?.signal.aborted) return
       if (!fullContent) {
         setEditContent(previousContent)
       }
@@ -838,7 +841,8 @@ export const NovelContent: React.FC = () => {
         `/api/v1/projects/${projectId}/chapters/${selectedChapter.id}/novel-polish-stream`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          signal: pageStreams.current?.signal,
+          headers: { ...thinkingHeaders(depth.value), 'Content-Type': 'application/json' },
           body: JSON.stringify({
             llm_config_id: cfgId,
             chapter_content: sourceContent,
@@ -851,22 +855,11 @@ export const NovelContent: React.FC = () => {
       if (!resp.ok) {
         throw new Error(`AI 打磨请求失败（${resp.status}）`)
       }
-      const reader = resp.body?.getReader()
-      if (!reader) throw new Error('AI 打磨响应不可读取')
-      const decoder = new TextDecoder()
-      let buffer = ''
       let doneWordCount: number | null = null
 
-      const handleSseLine = (rawLine: string) => {
-        const line = rawLine.trimEnd()
-        if (!line.startsWith('data: ')) return
-
-        const data = line.slice(6)
-        if (!data || data === '{}' || data === '[DONE]') return
-
-        const parsed = JSON.parse(data)
+      await readJsonSse(resp, (parsed) => {
         if (parsed.error) {
-          throw new Error(parsed.error)
+          throw new Error(String(parsed.error))
         }
         if (typeof parsed.content === 'string' && parsed.content.length > 0) {
           fullContent += parsed.content
@@ -876,22 +869,7 @@ export const NovelContent: React.FC = () => {
           doneWordCount = parsed.word_count
           streamDone = true
         }
-      }
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-        for (const line of lines) {
-          handleSseLine(line)
-        }
-      }
-      buffer += decoder.decode()
-      if (buffer.trim()) {
-        handleSseLine(buffer)
-      }
+      })
 
       if (!fullContent.trim()) {
         throw new Error('AI 打磨未返回正文')
@@ -905,6 +883,7 @@ export const NovelContent: React.FC = () => {
       updateChapterContentState(selectedChapter.id, fullContent, cnChars)
       showToast('success', `AI 打磨完成，共 ${cnChars} 字`)
     } catch (error) {
+      if (pageStreams.current?.signal.aborted) return
       if (!streamDone) {
         setEditContent(previousContent)
       }
@@ -953,9 +932,37 @@ export const NovelContent: React.FC = () => {
 
   const cnCharCount = (editContent.match(/[\u4e00-\u9fff]/g) || []).length
 
+  function renderDirectoryNode(node: OutlineNode): React.ReactNode {
+    if (node.node_type === 'CHAPTER') {
+      const chapter = chapters.find(item => item.outline_node_id === node.id)
+      return (
+        <button key={node.id} className="directory-chapter" title={node.title}
+          aria-current={selectedChapter?.outline_node_id === node.id ? 'page' : undefined}
+          onClick={() => ensureChapter(node)}>
+          <FileText size={14} /><span>{node.title}</span>
+          {chapter?.content && <small>{chapter.word_count}字</small>}
+        </button>
+      )
+    }
+    if (node.node_type !== 'VOLUME') return node.children?.map(renderDirectoryNode)
+    const expanded = expandedVolumes.has(node.id)
+    return (
+      <div key={node.id}>
+        <button className="directory-volume" aria-expanded={expanded} onClick={() => toggleVolume(node.id)}>
+          {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}<span>{node.title}</span>
+        </button>
+        {expanded && <div className="directory-children">{node.children?.map(renderDirectoryNode)}</div>}
+      </div>
+    )
+  }
+
   return (
-    <div className="flex h-full">
-      <div className="app-wallpaper-surface flex w-64 flex-col border-r bg-white">
+    <div className="novel-desk flex h-full">
+      <button className="chapter-nav-toggle" aria-expanded={chapterNavOpen} aria-controls="novel-chapter-nav"
+        onClick={() => setChapterNavOpen(!chapterNavOpen)}>
+        <BookOpen size={16} />章节目录 <ChevronDown size={15} />
+      </button>
+      <div id="novel-chapter-nav" data-open={chapterNavOpen} className="chapter-nav app-wallpaper-surface flex w-64 shrink-0 flex-col border-r bg-white">
         <div className="border-b p-3">
           <h3 className="flex items-center gap-2 text-sm font-semibold text-gray-700">
             <BookOpen className="h-4 w-4" /> 章节导航
@@ -983,59 +990,15 @@ export const NovelContent: React.FC = () => {
           {outlineTree.length === 0 ? (
             <p className="p-2 text-sm text-gray-400">请先创建大纲</p>
           ) : (
-            outlineTree.map((volume) => (
-              <div key={volume.id} className="mb-1">
-                <button
-                  onClick={() => toggleVolume(volume.id)}
-                  className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
-                >
-                  {expandedVolumes.has(volume.id) ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-gray-400" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-gray-400" />
-                  )}
-                  <span className="truncate">{volume.title}</span>
-                </button>
-                {expandedVolumes.has(volume.id) &&
-                  volume.children
-                    ?.filter((c) => c.node_type === 'CHAPTER')
-                    .map((chapterNode) => {
-                      const chapter = chapters.find(
-                        (c) => c.outline_node_id === chapterNode.id
-                      )
-                      const isActive =
-                        selectedChapter?.outline_node_id === chapterNode.id
-                      return (
-                        <button
-                          key={chapterNode.id}
-                          onClick={() => ensureChapter(chapterNode)}
-                          className={`flex w-full items-center gap-1.5 rounded px-2 py-1.5 pl-7 text-sm transition-colors ${
-                            isActive
-                              ? 'bg-blue-50 text-blue-600 font-medium'
-                              : 'text-gray-600 hover:bg-gray-50'
-                          }`}
-                        >
-                          <span className="truncate">
-                            {chapterNode.title}
-                          </span>
-                          {chapter?.content && (
-                            <span className="ml-auto text-xs text-gray-400">
-                              {chapter.word_count}字
-                            </span>
-                          )}
-                        </button>
-                      )
-                    })}
-              </div>
-            ))
+            outlineTree.map(renderDirectoryNode)
           )}
         </div>
       </div>
 
-      <div className="flex flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {selectedChapter ? (
           <>
-            <div className="flex items-center justify-between border-b px-4 py-2">
+            <div className="manuscript-toolbar flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
               <div className="flex items-center gap-3">
                 <div className="min-w-0">
                   {currentOutline && (
@@ -1057,7 +1020,8 @@ export const NovelContent: React.FC = () => {
                   <span className="text-xs text-green-500">已自动保存</span>
                 )}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <ReaderLauncher projectId={projectId!} chapterId={selectedChapter.id} content={editContent} disabled={generating || polishing} />
                 <Button
                   variant="outline"
                   size="sm"
@@ -1094,7 +1058,7 @@ export const NovelContent: React.FC = () => {
                 </Button>
                 <Button
                   size="sm"
-                  onClick={handleAIWriteStream}
+                  onClick={() => loadWriteContext(true)}
                   disabled={generating || polishing}
                 >
                   {generating ? (
@@ -1112,7 +1076,7 @@ export const NovelContent: React.FC = () => {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={handleAIWriteStream}
+                    onClick={() => loadWriteContext(true)}
                   >
                     <RefreshCw className="mr-1 h-4 w-4" /> 重新生成
                   </Button>
@@ -1134,13 +1098,8 @@ export const NovelContent: React.FC = () => {
                   </div>
                 </div>
               ) : (
-                <textarea
-                  className="h-full w-full resize-none p-8 text-base leading-relaxed text-gray-800 focus:outline-none"
-                  value={editContent}
-                  onChange={(e) => handleContentChange(e.target.value)}
-                  placeholder="点击「AI 编写」生成章节内容，或直接在此输入..."
-                  style={{ minHeight: '100%' }}
-                />
+                <HighlightedTextarea key={selectedChapter.id} projectId={projectId!}
+                  chapterId={selectedChapter.id} value={editContent} onChange={handleContentChange} />
               )}
             </div>
           </>
@@ -1148,9 +1107,10 @@ export const NovelContent: React.FC = () => {
           <div className="flex h-full items-center justify-center">
             <div className="text-center">
               <BookOpen className="mx-auto mb-4 h-16 w-16 text-gray-300" />
-              <p className="text-gray-500">请从左侧选择章节开始阅读或编写</p>
+              <div className="mb-4"><ReaderLauncher projectId={projectId!} /></div>
+              <p className="text-gray-500">从章节目录选择一章，开始阅读或编写</p>
               <p className="mt-1 text-sm text-gray-400">
-                展开卷目录，点击章节名称进入
+                有分卷的作品，可先展开卷名查看章节。
               </p>
             </div>
           </div>
@@ -1185,6 +1145,14 @@ export const NovelContent: React.FC = () => {
             </div>
           ) : writeContext ? (
             <>
+              <ThinkingDepthSelect depth={depth} disabled={generating || summarizingPreviousContext} />
+              <PrerequisiteChapterPicker
+                key={writeContext.chapter_id}
+                chapters={writeContext.prerequisite_chapters || []}
+                selectedIds={writeContext.prerequisite_chapter_ids || []}
+                onChange={(ids) => setWriteContext((prev) => prev ? { ...prev, prerequisite_chapter_ids: ids } : prev)}
+                disabled={generating || summarizingPreviousContext}
+              />
               <div>
                 <div className="mb-1 text-xs font-medium text-gray-500">
                   大纲信息
@@ -1471,7 +1439,7 @@ export const NovelContent: React.FC = () => {
                   variant="outline"
                   size="sm"
                   onClick={() => loadWriteContext()}
-                  disabled={contextLoading || generating}
+                  disabled={contextLoading || generating || summarizingPreviousContext}
                 >
                   恢复默认
                 </Button>
@@ -1481,7 +1449,7 @@ export const NovelContent: React.FC = () => {
                     setShowWriteContext(false)
                     handleAIWriteStream()
                   }}
-                  disabled={generating}
+                  disabled={generating || summarizingPreviousContext}
                 >
                   <Sparkles className="mr-1 h-4 w-4" />
                   AI 编写
@@ -1500,6 +1468,7 @@ export const NovelContent: React.FC = () => {
         title="AI 打磨"
       >
         <div className="max-h-[70vh] space-y-4 overflow-auto pr-1">
+          <ThinkingDepthSelect depth={depth} disabled={polishing} />
           <div>
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="text-xs font-medium text-gray-500">

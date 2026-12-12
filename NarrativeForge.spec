@@ -1,11 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import argparse
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).resolve()
 FRONTEND_DIST = ROOT / "frontend" / "dist"
+options = argparse.ArgumentParser()
+options.add_argument("--fast-start", action="store_true")
+fast_start = options.parse_args().fast_start
 APP_HIDDEN_IMPORTS = collect_submodules("app")
 
 if not (FRONTEND_DIST / "index.html").exists():
@@ -38,12 +42,13 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+embedded = [] if fast_start else [a.binaries, a.datas]
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
+    *embedded,
     [],
+    exclude_binaries=fast_start,
     name="NarrativeForge",
     debug=False,
     bootloader_ignore_signals=False,
@@ -58,3 +63,6 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
 )
+
+if fast_start:
+    coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=True, name="NarrativeForge")

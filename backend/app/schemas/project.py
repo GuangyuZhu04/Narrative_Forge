@@ -45,6 +45,7 @@ class NovelImportResponse(BaseModel):
     format: str
     author: str | None = None
     warnings: list[str] = Field(default_factory=list)
+    client_state: dict[str, Any] | None = None
 
 
 class PaginatedResponse(BaseModel):

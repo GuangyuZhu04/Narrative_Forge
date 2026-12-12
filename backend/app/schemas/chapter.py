@@ -1,6 +1,24 @@
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+class ChapterHighlight(BaseModel):
+    id: str = Field(..., min_length=1, max_length=100)
+    start: int = Field(..., ge=0)
+    end: int = Field(..., gt=0)
+    text: str = Field(..., min_length=1, max_length=100000)
+    prefix: str = Field("", max_length=24)
+    suffix: str = Field("", max_length=24)
+    color: Literal["yellow", "green", "blue", "pink"]
+
+    @field_validator("end")
+    @classmethod
+    def end_follows_start(cls, value, info):
+        if value <= info.data.get("start", 0):
+            raise ValueError("Highlight end must follow start")
+        return value
 
 
 class ChapterCreate(BaseModel):
@@ -11,6 +29,7 @@ class ChapterCreate(BaseModel):
 
 
 class ChapterUpdate(BaseModel):
+    highlights: list[ChapterHighlight] = Field(default_factory=list)
     title: str | None = None
     content: str | None = None
     summary: str | None = None
@@ -21,6 +40,8 @@ class ChapterUpdate(BaseModel):
 
 
 class ChapterResponse(BaseModel):
+    highlights: list[ChapterHighlight] = Field(default_factory=list)
+    generation_context: dict | None = None
     id: str
     project_id: str
     outline_node_id: str | None
@@ -42,13 +63,23 @@ class AIAssistRequest(BaseModel):
         ..., pattern="^(continue|rewrite|polish|expand|summarize|dialogue)$"
     )
     selection: str | None = None
-    context: str | None = None
+    context: str | None = Field(None, description="补充只读素材；作者任务要求请使用 instructions")
+    document_content: str | None = Field(None, description="当前编辑器正文；空字符串表示明确空章")
+    instructions: str | None = None
+    include_story_context: bool = True
+
+    @model_validator(mode="after")
+    def require_edit_selection(self):
+        if self.action in {"rewrite", "polish", "expand"} and not (self.selection or "").strip():
+            raise ValueError("请先选择需要修改的正文片段")
+        return self
 
 
 class AIAssistResponse(BaseModel):
     content: str
     action: str
     tokens_used: int
+    context_sources: list[str] = Field(default_factory=list)
 
 
 class NovelWriteContextOverride(BaseModel):
@@ -67,15 +98,18 @@ class NovelWriteRequest(BaseModel):
     llm_config_id: str
     style_requirements: str | None = None
     write_context: NovelWriteContextOverride | None = None
+    prerequisite_chapter_ids: list[str] = Field(default_factory=list, max_length=50)
 
 
 class NovelWriteContextRequest(BaseModel):
     style_requirements: str | None = None
+    prerequisite_chapter_ids: list[str] = Field(default_factory=list, max_length=50)
 
 
 class NovelWritePreviousContextSummaryRequest(BaseModel):
     llm_config_id: str
     style_requirements: str | None = None
+    prerequisite_chapter_ids: list[str] = Field(default_factory=list, max_length=50)
 
 
 class NovelPolishRequest(BaseModel):

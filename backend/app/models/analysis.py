@@ -18,5 +18,6 @@ class AnalysisReport(UUIDMixin, TimestampMixin, Base):
     issues: Mapped[dict | None] = mapped_column(JSON)
     suggestions: Mapped[dict | None] = mapped_column(JSON)
     score: Mapped[float | None] = mapped_column(Float)
+    analysis_context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     project = relationship("Project", back_populates="analysis_reports")

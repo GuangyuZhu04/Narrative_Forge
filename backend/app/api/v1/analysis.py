@@ -30,6 +30,7 @@ async def analyze_consistency(
         data.chapter_id,
         data.llm_config_id,
         data.dimensions,
+        data.reference_chapter_ids,
     )
     if results is None:
         raise ChapterNotFoundException()
@@ -50,7 +51,7 @@ async def stream_consistency(
         raise ChapterNotFoundException()
 
     context = await consistency_service._assemble_context(
-        db, project_id, chapter
+        db, project_id, chapter, data.reference_chapter_ids
     )
     dimension = data.dimensions[0] if data.dimensions else "character"
     characters = await consistency_service.get_project_characters(db, project_id)
@@ -59,11 +60,26 @@ async def stream_consistency(
     )
 
     async def event_generator():
-        async for chunk in consistency_service.stream_analyze(
-            db, data.llm_config_id, context, dimension
-        ):
-            yield f"event: chunk\ndata: {json.dumps({'content': chunk})}\n\n"
-        yield "event: done\ndata: {}\n\n"
+        chunks = []
+        try:
+            async for chunk in consistency_service.stream_analyze(
+                db, data.llm_config_id, context, dimension
+            ):
+                chunks.append(chunk)
+                yield f"event: chunk\ndata: {json.dumps({'content': chunk})}\n\n"
+            result = consistency_service.parse_dimension_result("".join(chunks))
+            canonical = consistency_service.normalize_dimensions([dimension])[0]
+            await consistency_service.save_reports(
+                db, project_id, chapter.id,
+                {canonical: {**result, "status": "completed"}}, context["analysis_context"],
+            )
+            yield "event: done\ndata: {}\n\n"
+        except Exception:
+            await db.rollback()
+            yield (
+                "event: error\n"
+                f"data: {json.dumps({'error': '一致性分析未完成，未保存新的报告，请重试'})}\n\n"
+            )
 
     return StreamingResponse(
         event_generator(), media_type="text/event-stream"
@@ -83,6 +99,19 @@ async def list_analysis_chapters(
             for chapter in chapters
         ]
     }
+
+
+@router.get("/chapters/{chapter_id}/context")
+async def get_analysis_reference_context(
+    project_id: str,
+    chapter_id: str,
+    db: AsyncSession = Depends(get_db),
+    project: Project = Depends(verify_project_access),
+):
+    chapter = await consistency_service.get_active_chapter(db, project_id, chapter_id)
+    if not chapter:
+        raise ChapterNotFoundException()
+    return await consistency_service.get_reference_context(db, project_id, chapter)
 
 
 @router.get("/reports")

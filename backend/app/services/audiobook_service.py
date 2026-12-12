@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 import wave
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
@@ -28,6 +29,8 @@ from app.models.llm_config import LLMConfig
 from app.models.outline import Outline, OutlineNode
 from app.models.project import Project
 from app.llm.json_mode import json_object_response_kwargs
+from app.llm.prompt_cache import stable_json, template_messages
+from app.llm.thinking import request_depth, supported_levels, validate_depth
 from app.llm.providers.base import LLMOutputTruncatedError
 from app.llm.prompts.audiobook import (
     AUDIOBOOK_API_DOCS_PARSE_SYSTEM,
@@ -242,6 +245,13 @@ class AudiobookService:
             raise AudiobookValidationError("所选语音脚本 LLM 配置不存在")
         if not llm_config.is_active:
             raise AudiobookValidationError("所选语音脚本 LLM 配置未启用")
+        depth = request_depth.get()
+        if depth is not None:
+            levels = supported_levels(
+                llm_config.provider, llm_config.model_name, llm_config.base_url,
+                llm_config.default_params or {},
+            )
+            validate_depth(depth, levels)
         if config.provider == "minimax_async" and config.use_ffmpeg:
             self.require_ffmpeg()
         title, chapters, skipped = await self.resolve_scope(db, project_id, scope_type, scope_id)
@@ -249,6 +259,7 @@ class AudiobookService:
             project_id=project_id,
             config_id=config.id,
             script_llm_config_id=llm_config.id,
+            script_thinking_depth=depth,
             scope_type=scope_type,
             scope_id=scope_id,
             scope_title=title,
@@ -271,12 +282,23 @@ class AudiobookService:
             return
         task = asyncio.create_task(self.run_job(job_id))
         self._tasks[job_id] = task
-        task.add_done_callback(lambda _task: self._tasks.pop(job_id, None))
+        def discard(completed: asyncio.Task) -> None:
+            if self._tasks.get(job_id) is completed:
+                del self._tasks[job_id]
+
+        task.add_done_callback(discard)
 
     def cancel_task(self, job_id: str) -> None:
         task = self._tasks.get(job_id)
         if task and not task.done():
             task.cancel()
+
+    async def shutdown(self) -> None:
+        # run_job persists resumable state and closes its provider on cancellation.
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def resume_pending_jobs(self) -> None:
         async with AsyncSessionLocal() as db:
@@ -936,7 +958,14 @@ class AudiobookService:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr = await process.communicate()
+        try:
+            _, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+            await process.communicate()
+            raise
         if process.returncode != 0:
             detail = stderr.decode("utf-8", errors="replace").strip()[:1500]
             raise AudiobookValidationError(f"FFmpeg 音频处理失败：{detail or '未知错误'}")
@@ -1268,6 +1297,7 @@ class AudiobookService:
         source_text = self.clean_text(chapter.content)
         input_hash = self.speech_script_request_hash(
             llm_config_id=llm_config_id,
+            thinking_depth=job.script_thinking_depth,
             chapter=chapter,
             chapter_title=chapter_title,
             characters=characters,
@@ -1291,6 +1321,7 @@ class AudiobookService:
             raise AudiobookValidationError("语音脚本 LLM 配置已被删除")
         segments = await self.generate_speech_script(
             llm_config_id=llm_config_id,
+            thinking_depth=job.script_thinking_depth,
             chapter=chapter,
             chapter_title=chapter_title,
             characters=characters,
@@ -1321,6 +1352,7 @@ class AudiobookService:
         self,
         *,
         llm_config_id: str,
+        thinking_depth: str | None = None,
         chapter: Chapter,
         chapter_title: str | None = None,
         characters: list[Character],
@@ -1338,26 +1370,22 @@ class AudiobookService:
             }
             for character in characters
         ]
-        messages = [
-            {"role": "system", "content": AUDIOBOOK_SCRIPT_SYSTEM},
+        messages = template_messages(
+            AUDIOBOOK_SCRIPT_SYSTEM,
+            AUDIOBOOK_SCRIPT_USER,
             {
-                "role": "user",
-                "content": AUDIOBOOK_SCRIPT_USER.format(
-                    chapter_title=chapter_title or chapter.title or "未命名章节",
-                    max_chars=max_chars,
-                    characters_json=json.dumps(
-                        character_catalog,
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ),
-                    chapter_content=chapter_content,
-                ),
+                "chapter_title": chapter_title or chapter.title or "未命名章节",
+                "max_chars": max_chars,
+                "characters_json": stable_json(character_catalog),
+                "chapter_content": chapter_content,
             },
-        ]
+            split_before="【本章朗读材料】",
+        )
         try:
             response = await llm_orchestrator.chat(
                 llm_config_id,
                 messages,
+                thinking_depth=thinking_depth,
                 temperature=0.1,
                 max_tokens=max_output_tokens,
                 **json_object_response_kwargs(),
@@ -1442,6 +1470,7 @@ class AudiobookService:
         cls,
         *,
         llm_config_id: str,
+        thinking_depth: str | None = None,
         chapter: Chapter,
         chapter_title: str | None = None,
         characters: list[Character],
@@ -1463,6 +1492,9 @@ class AudiobookService:
                 for character in characters
             ],
         }
+        # Preserve existing job caches when no per-job override was selected.
+        if thinking_depth is not None:
+            payload["thinking_depth"] = thinking_depth
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
 
@@ -1470,7 +1502,7 @@ class AudiobookService:
         self, llm_config_id: str, api_documentation: str
     ) -> dict[str, Any]:
         messages = [
-            {"role": "system", "content": AUDIOBOOK_API_DOCS_PARSE_SYSTEM},
+            {"role": "system", "content": AUDIOBOOK_API_DOCS_PARSE_SYSTEM, "_cache_stable": True},
             {
                 "role": "user",
                 "content": AUDIOBOOK_API_DOCS_PARSE_USER.format(

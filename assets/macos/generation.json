@@ -1,0 +1,11 @@
+{
+  "tool": "built-in image_gen",
+  "created_on": "2026-10-02",
+  "source_file": "NarrativeForge.png",
+  "source_dimensions": [
+    1254,
+    1254
+  ],
+  "transparent_background": true,
+  "prompt": "Use case: stylized-concept. Asset type: production macOS application icon for a Chinese novel-writing app named Narrative Forge (文脉工坊). Create one polished square 1024x1024 app icon, viewed straight-on, with a premium gently sculpted macOS icon aesthetic. Composition: a large deep ink-teal rounded-square tile centered inside the transparent square canvas with balanced 8% clear margin on all four sides, smooth continuous rounded corners and a restrained soft shadow contained within the canvas. On the tile, one bold open ivory book with subtly layered paper pages, seen in a gentle isometric front view; a single elegant warm-gold fountain-pen nib rests diagonally on the right-hand page, with a small luminous gold ink stroke flowing toward the book's central fold. The book and nib form one coherent instantly recognizable emblem for writing stories and crafting narrative. The main emblem fills roughly 70% of the tile, readable at Dock sizes. Materials: luminous ivory paper, matte dark teal enamel, softly brushed warm gold; carefully restrained 3D depth, crisp silhouettes, soft studio highlights. Mood: literary, calm, imaginative, refined. Keep large simple shapes and strong contrast. No text, no lettering, no logo words, no watermark, no UI screenshot, no device mockup, no surrounding objects, no frame outside the rounded tile. Output is the icon itself, with genuine transparent alpha outside the rounded square and its subtle shadow; do not flatten it onto a white or checkerboard background."
+}

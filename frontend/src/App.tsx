@@ -1,28 +1,32 @@
-import React from 'react'
+import React, { lazy, Suspense } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { ProjectList } from '@/modules/project/ProjectList'
 import { ProjectWorkspace } from '@/modules/workspace/ProjectWorkspace'
-import { OutlineEditor } from '@/modules/outline/OutlineEditor'
-import { CharacterManager } from '@/modules/character/CharacterManager'
-import { SceneManager } from '@/modules/scene/SceneManager'
-import { ChapterEditor } from '@/modules/chapter/ChapterEditor'
-import { NovelContent } from '@/modules/novel/NovelContent'
-import { NovelAgent } from '@/modules/agent/NovelAgent'
-import { NovelAgentChat } from '@/modules/agent/NovelAgentChat'
-import { AgentContinue } from '@/modules/agent/AgentContinue'
-import { NovelDiscussion } from '@/modules/discussion/NovelDiscussion'
-import { ConsistencyReport } from '@/modules/consistency/ConsistencyReport'
-import { LLMConfigPanel } from '@/modules/llm-config/LLMConfigPanel'
-import { ExportPanel } from '@/modules/export/ExportPanel'
-import { AudiobookPanel } from '@/modules/audiobook/AudiobookPanel'
-import { ChapterPlanning } from '@/modules/chapter-planning/ChapterPlanning'
+import { VoiceInput } from '@/features/voice/VoiceInput'
+
+const OutlineEditor = lazy(() => import('@/modules/outline/OutlineEditor').then(m => ({ default: m.OutlineEditor })))
+const CharacterManager = lazy(() => import('@/modules/character/CharacterManager').then(m => ({ default: m.CharacterManager })))
+const SceneManager = lazy(() => import('@/modules/scene/SceneManager').then(m => ({ default: m.SceneManager })))
+const ChapterEditor = lazy(() => import('@/modules/chapter/ChapterEditor').then(m => ({ default: m.ChapterEditor })))
+const NovelContent = lazy(() => import('@/modules/novel/NovelContent').then(m => ({ default: m.NovelContent })))
+const NovelAgent = lazy(() => import('@/modules/agent/NovelAgent').then(m => ({ default: m.NovelAgent })))
+const NovelAgentChat = lazy(() => import('@/modules/agent/NovelAgentChat').then(m => ({ default: m.NovelAgentChat })))
+const AgentContinue = lazy(() => import('@/modules/agent/AgentContinue').then(m => ({ default: m.AgentContinue })))
+const NovelDiscussion = lazy(() => import('@/modules/discussion/NovelDiscussion').then(m => ({ default: m.NovelDiscussion })))
+const ConsistencyReport = lazy(() => import('@/modules/consistency/ConsistencyReport').then(m => ({ default: m.ConsistencyReport })))
+const LLMConfigPanel = lazy(() => import('@/modules/llm-config/LLMConfigPanel').then(m => ({ default: m.LLMConfigPanel })))
+const ExportPanel = lazy(() => import('@/modules/export/ExportPanel').then(m => ({ default: m.ExportPanel })))
+const AudiobookPanel = lazy(() => import('@/modules/audiobook/AudiobookPanel').then(m => ({ default: m.AudiobookPanel })))
+const ChapterPlanning = lazy(() => import('@/modules/chapter-planning/ChapterPlanning').then(m => ({ default: m.ChapterPlanning })))
 
 const App: React.FC = () => {
   return (
     <BrowserRouter>
+      <VoiceInput />
       <Routes>
         <Route path="/" element={<ProjectList />} />
         <Route path="/projects/:projectId" element={<ProjectWorkspace />}>
+          <Route index element={<OutlineEditor />} />
           <Route path="outline" element={<OutlineEditor />} />
           <Route path="chapter-plans" element={<ChapterPlanning />} />
           <Route path="characters" element={<CharacterManager />} />
@@ -37,7 +41,7 @@ const App: React.FC = () => {
           <Route path="audiobook" element={<AudiobookPanel />} />
           <Route path="export" element={<ExportPanel />} />
         </Route>
-        <Route path="/settings" element={<LLMConfigPanel />} />
+        <Route path="/settings" element={<Suspense fallback={<p role="status">正在打开设置…</p>}><LLMConfigPanel /></Suspense>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

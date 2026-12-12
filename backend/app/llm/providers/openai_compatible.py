@@ -19,3 +19,11 @@ class OpenAICompatibleProvider(DeepSeekProvider):
 
     def _uses_responses_api(self, kwargs: dict) -> bool:
         return False
+
+    @staticmethod
+    def _apply_chat_depth(payload: dict, depth: str) -> None:
+        payload.pop("thinking", None)
+        payload["reasoning_effort"] = depth
+        if depth != "none":
+            for key in ("temperature", "top_p", "top_logprobs", "logprobs"):
+                payload.pop(key, None)

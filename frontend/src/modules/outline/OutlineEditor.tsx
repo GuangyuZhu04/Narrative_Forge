@@ -3,6 +3,8 @@ import { useParams } from 'react-router-dom'
 import { useOutlineStore } from '@/stores/outlineStore'
 import { outlineApi, getActiveLLMConfigId, systemSettingsApi } from '@/services/api'
 import { Button } from '@/components/ui/Button'
+import { ThinkingDepthSelect } from '@/components/ThinkingDepthSelect'
+import { useThinkingDepth } from '@/features/writing/useThinkingDepth'
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import {
@@ -55,6 +57,7 @@ const getApiErrorDetail = (error: unknown, fallback: string) => {
 }
 
 export const OutlineEditor: React.FC = () => {
+  const depth = useThinkingDepth()
   const { projectId } = useParams<{ projectId: string }>()
   const {
     outlines,
@@ -201,7 +204,7 @@ export const OutlineEditor: React.FC = () => {
       return
     }
     try {
-      const outline = await generateOutline(projectId, cfgId, genParams)
+      const outline = await generateOutline(projectId, cfgId, genParams, depth.value)
       setShowGenDialog(false)
       if (outline?.id) {
         await fetchTree(projectId, outline.id)
@@ -220,7 +223,7 @@ export const OutlineEditor: React.FC = () => {
     }
     setPolishing(true)
     try {
-      await outlineApi.optimize(projectId, cfgId, currentOutline.id, polishDirection)
+      await outlineApi.optimize(projectId, cfgId, currentOutline.id, polishDirection, depth.value)
       await fetchTree(projectId, currentOutline.id)
       setShowPolishDialog(false)
       setPolishDirection('')
@@ -250,7 +253,7 @@ export const OutlineEditor: React.FC = () => {
           structureConfig.chapters_per_volume
         ),
         requirements: structureConfig.requirements,
-      })
+      }, depth.value)
       await fetchTree(projectId, currentOutline.id)
       setShowStructureDialog(false)
       setAllExpanded(true)
@@ -340,7 +343,7 @@ export const OutlineEditor: React.FC = () => {
         await expandNode(projectId, cfgId, expandConfig.node.id, {
           count,
           system_prompt: expandConfig.systemPrompt,
-        })
+        }, depth.value)
         setShowExpandDialog(false)
         setExpandConfig(null)
         await fetchTree(projectId, currentOutline.id)
@@ -354,7 +357,7 @@ export const OutlineEditor: React.FC = () => {
         setActionLoading(null)
       }
     },
-    [projectId, currentOutline, expandConfig, expandNode, fetchTree, showToast]
+    [projectId, currentOutline, expandConfig, expandNode, fetchTree, showToast, depth.value]
   )
 
   const handleEditNode = (node: OutlineNode) => {
@@ -431,12 +434,12 @@ export const OutlineEditor: React.FC = () => {
   return (
     <div className="relative flex h-full flex-col">
       <div className="border-b p-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex max-w-full flex-wrap items-center gap-3">
             <h2 className="text-lg font-semibold">大纲编辑</h2>
             {outlines.length > 0 && (
               <select
-                className="rounded-md border px-2 py-1 text-sm"
+                className="max-w-full rounded-md border px-2 py-1 text-sm"
                 value={currentOutline?.id || ''}
                 onChange={(e) => handleSelectOutline(e.target.value)}
               >
@@ -458,7 +461,7 @@ export const OutlineEditor: React.FC = () => {
               </Button>
             )}
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {currentOutline && currentTree.length > 0 && (
               <Button variant="outline" size="sm" onClick={toggleExpandAll}>
                 {allExpanded ? (
@@ -591,7 +594,7 @@ export const OutlineEditor: React.FC = () => {
         ) : (
           currentTree.map((node: OutlineNode, index: number) => (
             <OutlineNodeItem
-              key={node.id}
+              key={`${node.id}-${allExpanded}`}
               node={node}
               parentId={null}
               siblingIndex={index}
@@ -728,6 +731,7 @@ export const OutlineEditor: React.FC = () => {
               placeholder="其他特殊要求..."
             />
           </div>
+          <ThinkingDepthSelect depth={depth} disabled={generating} />
           <div className="flex justify-end gap-2">
             <Button
               variant="outline"
@@ -763,6 +767,7 @@ export const OutlineEditor: React.FC = () => {
               placeholder="如：增强悬念、加快节奏、丰富支线..."
             />
           </div>
+          <ThinkingDepthSelect depth={depth} disabled={polishing} />
           <div className="flex justify-end gap-2">
             <Button
               variant="outline"
@@ -836,6 +841,7 @@ export const OutlineEditor: React.FC = () => {
               placeholder="例如：每卷结尾留悬念，章节摘要要能直接用于正文生成"
             />
           </div>
+          <ThinkingDepthSelect depth={depth} disabled={structuring} />
           <div className="flex justify-end gap-2">
             <Button
               variant="outline"
@@ -907,6 +913,7 @@ export const OutlineEditor: React.FC = () => {
                   }
                 />
               </div>
+              <ThinkingDepthSelect depth={depth} disabled={!!actionLoading} />
               <div className="flex justify-end gap-2">
                 <Button
                   variant="outline"
@@ -1157,17 +1164,10 @@ const OutlineNodeItem: React.FC<NodeProps> = ({
   onDragEnd,
   actionLoading,
 }) => {
-  const [localExpanded, setLocalExpanded] = useState(false)
+  // The root key resets the whole subtree on expand-all / collapse-all.
+  const [expanded, setExpanded] = useState(allExpanded)
   const [hovered, setHovered] = useState(false)
   const [actionHovered, setActionHovered] = useState(false)
-
-  const expanded = allExpanded || localExpanded
-
-  useEffect(() => {
-    if (!allExpanded) {
-      setLocalExpanded(false)
-    }
-  }, [allExpanded])
 
   const typeLabel: Record<string, string> = {
     VOLUME: '卷',
@@ -1233,7 +1233,8 @@ const OutlineNodeItem: React.FC<NodeProps> = ({
         </span>
         {node.children.length > 0 ? (
           <button
-            onClick={() => setLocalExpanded(!localExpanded)}
+            aria-expanded={expanded}
+            onClick={() => setExpanded(value => !value)}
             className="text-gray-400 hover:text-gray-600"
           >
             {expanded ? (

@@ -1,3 +1,5 @@
+param([switch]$FastStart)
+
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
@@ -116,27 +118,44 @@ try {
 }
 
 Write-Host "==> Building Windows executable"
+$PackageDist = $DistDir
+$PackageWork = $BuildDir
+$SpecArguments = @()
+if ($FastStart) {
+    $PackageDist = Join-Path $BuildDir "fast-dist"
+    $PackageWork = Join-Path $BuildDir "fast-work"
+    $SpecArguments = @("--", "--fast-start")
+}
 Push-Location $Root
 try {
-    Invoke-Python -Arguments @(
+    $Arguments = @(
         "-m",
         "PyInstaller",
         "--clean",
         "--noconfirm",
         "--distpath",
-        $DistDir,
+        $PackageDist,
         "--workpath",
-        $BuildDir,
+        $PackageWork,
         $SpecFile
-    )
+    ) + $SpecArguments
+    Invoke-Python -Arguments $Arguments
 } finally {
     Pop-Location
 }
 
-$ExePath = Join-Path $DistDir "NarrativeForge.exe"
+$OutputDir = if ($FastStart) { Join-Path $PackageDist "NarrativeForge" } else { $DistDir }
+$ExePath = Join-Path $OutputDir "NarrativeForge.exe"
 if (-not (Test-Path $ExePath)) {
     throw "PyInstaller finished, but $ExePath was not created."
 }
 
 Write-Host ""
 Write-Host "Done: $ExePath"
+if ($FastStart) {
+    New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+    $Archive = Join-Path $DistDir "NarrativeForge-Windows-fast.zip"
+    Copy-Item -LiteralPath (Join-Path $Root "WINDOWS_EXE.md"), (Join-Path $Root "LICENSE") -Destination $OutputDir
+    Compress-Archive -Path (Join-Path $OutputDir "*") -DestinationPath $Archive -Force
+    Write-Host "Done: $Archive"
+}
